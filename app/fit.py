@@ -44,7 +44,9 @@ def card():
         a, b = [int(float(x)) for x in out[0].split(",")[:2]]
     except ValueError:
         raise RuntimeError("nvidia-smi gave no memory figures: " + out[0][:120])
-    return a, b
+    # (on a card that other programs had filled beyond its size, Windows' driver answered a used figure of about 2^44
+    # MiB: "-17592181849927 MB free" in the log, 26 Nov. Taken as a full card.)
+    return min(max(a, 0), b), b
 
 
 def spilled_mb(pid):

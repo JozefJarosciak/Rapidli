@@ -533,5 +533,47 @@ check("... and stop_all ends it", cancel.is_set())
 R.GATE.plain_exit(cancel)
 check("... and the engine is free again after it", not R.GATE.locked())
 
+# a weight type the engine does not read (PrismML's PTQ1_0, type 143): refused with the reason, before the engine stops
+import struct, models as MD   # noqa: E402
+
+
+def tiny_gguf(path, types):
+    def st(x):
+        x = x.encode()
+        return struct.pack("<Q", len(x)) + x
+    out = b"GGUF" + struct.pack("<IQQ", 3, len(types), 1) + st("general.architecture") + struct.pack("<I", 8) + st("qwen35")
+    for i, t in enumerate(types):
+        out += st(f"blk.{i}.w") + struct.pack("<I", 1) + struct.pack("<Q", 32) + struct.pack("<I", t) + struct.pack("<Q", i * 32)
+    open(path, "wb").write(out + b"\0" * (64 * len(types) + 64))
+
+
+with tempfile.TemporaryDirectory() as td:
+    good, odd = os.path.join(td, "M-Q2_0.gguf"), os.path.join(td, "M-PTQ1_0.gguf")
+    tiny_gguf(good, [1, 41])
+    tiny_gguf(odd, [1, 143])
+    check("a model's weight types are read: none foreign", MD.foreign_types(good) == [])
+    check("... PTQ1_0's type 143 is", MD.foreign_types(odd) == [143], MD.foreign_types(odd))
+    keep_models, keep_state = R.STATE["models"], {k: R.STATE.get(k) for k in ("status", "model", "message", "load")}
+    mo = {"id": "r:M-PTQ1_0", "file": "M-PTQ1_0.gguf", "repo": "r", "path": odd, "foreign": [143], "chat": True, "bytes": 1}
+    mg = {"id": "r:M-Q2_0", "file": "M-Q2_0.gguf", "repo": "r", "path": good, "foreign": [], "chat": True, "bytes": 1}
+    R.STATE["models"] = [mo, mg]
+    try:
+        why = R.cannot_load(mo)
+        check("a model in a type the engine cannot read is refused with the type and what loads instead",
+              why and "PTQ1_0" in why and "M-Q2_0" in why, why)
+        check("... one it reads is not", R.cannot_load(mg) is None)
+        stopped = []
+        keep_stop = R.eng.stop
+        R.eng.stop = lambda *a: stopped.append(a)
+        R.STATE.update(status="ready", model=mg)
+        try:
+            R.load_model(mo, opts=None)
+        finally:
+            R.eng.stop = keep_stop
+        check("... the model in use keeps running (its engine is not stopped)", not stopped and R.STATE["status"] == "ready"
+              and R.STATE["model"] is mg, (stopped, R.STATE["status"]))
+    finally:
+        R.STATE["models"] = keep_models
+        R.STATE.update(keep_state)
 print("ALL PASS" if not FAILED else f"{len(FAILED)} FAILED: " + "; ".join(FAILED))
 sys.exit(1 if FAILED else 0)

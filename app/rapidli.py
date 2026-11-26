@@ -537,11 +537,25 @@ def vision_info(m):
             "vision_on": bool(vision_pick(m)), "vision_pick": os.path.basename(vision_pick(m) or "") or None}
 
 
+def cannot_load(m):
+    """Why the engine cannot load model m (a weight type it does not read), with what to load instead; None when it can."""
+    bad = (m or {}).get("foreign") or []
+    if not bad:
+        return None
+    kinds = ", ".join(models.TYPE_NAMES.get(t, f"type {t}") for t in bad)
+    alt = [label(x) for x in (STATE["models"] or []) if x.get("repo") == m.get("repo") and x["id"] != m["id"]
+           and not x.get("foreign") and x.get("chat")]
+    return (f"{label(m)} is stored as {kinds}, a weight type Rapidli's engine cannot read yet"
+            + (" (it needs PrismML's own llama.cpp)" if any(t in (143, 144) for t in bad) else "")
+            + (f". This model's {alt[0]} loads." if alt else "."))
+
+
 def api_model(m):
     cur = STATE.get("model") or {}
     here = m["id"] == cur.get("id")
     return {"id": m["id"], "label": label(m), "repo": m["repo"], "gb": round(m["bytes"] / 2**30, 1), "arch": m.get("arch"),
             "context": m.get("context"), "vision": bool(vision_files(m)), **vision_info(m), "mtp": bool(m.get("mtp")), "source": m.get("source") or "",
+            "unsupported": cannot_load(m),
             "loaded": here and STATE["status"] == "ready", "loading": here and STATE["status"] == "loading"}
 
 
@@ -710,6 +724,12 @@ def load_model(m, fresh=False, why=None, opts="keep"):
     if opts == "keep":
         opts = STATE.get("load_opts") if STATE.get("load_opts_model") == m.get("id") else None
     opts = dict(opts or {})
+    why_not = cannot_load(m)
+    if why_not:                                   # (refused before the engine of the model in use is stopped)
+        print(time.strftime("%H:%M:%S"), "load refused:", why_not, flush=True)
+        if STATE["status"] != "ready":
+            STATE.update(status="error", model=m, load=None, message=why_not)
+        return
     with STATE["switch"]:
         if STATE["busy"].locked():
             GATE.stop_all()
@@ -2494,6 +2514,8 @@ class Handler(BaseHTTPRequestHandler):
                 mm = next((x for x in (STATE["models"] or model_list()) if label(x).lower() == key.lower()), None)
             if not mm:
                 return self.api_error("no such model: " + key[:200] + " (GET /api/v1/models lists them)", 404)
+            if cannot_load(mm):
+                return self.api_error(cannot_load(mm), 400)
             if STATE["status"] == "loading":
                 return self.api_error("a model is being loaded", 409)
             opts, bad = load_options(b)
@@ -3212,7 +3234,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"models": [{"id": m["id"], "label": label(m), "repo": m["repo"] if "/" in m["repo"] else os.path.dirname(m["path"]), "gb": round(m["bytes"] / 2**30, 1), "arch": m.get("arch"),
                                         "mtp": bool(m.get("mtp")), "context": m.get("context"), "current": m["id"] == cur, "vision": bool(vision_files(m)), **vision_info(m),
                                         "path": m["path"], "layers": m.get("layers"), "quant": m.get("quant"), "experts": m.get("experts"), "split": m.get("split"),
-                                        "loaded": m["id"] == cur and STATE["status"] == "ready", "source": m.get("source") or ""} for m in ms],
+                                        "loaded": m["id"] == cur and STATE["status"] == "ready", "source": m.get("source") or "",
+                                        "unsupported": cannot_load(m)} for m in ms],
                             "places": models.LAST["places"], "folders": list((settings.load().get("models") or {}).get("folders") or [])})
         elif p == "/api/docs/api":
             try:
@@ -3369,6 +3392,8 @@ class Handler(BaseHTTPRequestHandler):
             m = find_model(b.get("id", ""))
             if not m:
                 return self.send_json({"error": "no such model"}, 404)
+            if cannot_load(m):
+                return self.send_json({"error": cannot_load(m)}, 400)
             if STATE["status"] == "loading":
                 return self.send_json({"error": "a model is being loaded"}, 409)
             print(time.strftime("%H:%M:%S"), "load requested:", m["id"], "refit" if b.get("refit") else "", "from", self.headers.get("Referer", "?"), flush=True)

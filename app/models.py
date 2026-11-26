@@ -166,11 +166,18 @@ def header(path, want_template=True):
     return meta
 
 
+# The weight types (ggml_type) Rapidli's engine reads. A file with another one is refused before the engine starts, with
+# the reason ("the engine stopped while starting" said nothing): PrismML's PTQ1_0 (type 143) needs their own llama.cpp
+# and was downloaded for Ternary-Bonsai-2.5 (26 Nov).
+ENGINE_TYPES = set(range(67))
+TYPE_NAMES = {143: "PTQ1_0", 144: "PQ2_0"}
+
+
 EXPERTS_RE = re.compile(r"\.ffn_(up|down|gate|gate_up)_(ch|)exps")     # the routed experts (as the engine's --experts-ram)
 TABLE_RE = re.compile(r"^per_layer_token_embd\.")                        # an n-gram lookup table: a few rows read per token
 
 
-def tensor_split(f, size, ranges=None):
+def tensor_split(f, size, ranges=None, types=None):
     """Where the bytes of one GGUF file go: {"experts", "table", "rest"} in bytes. f: an open binary file (or anything with
     read(n)), size: the file's size. A tensor's size is the distance to the next tensor's data (the last one: to the end
     of the file), so no table of quantization types is needed. "experts": the routed experts of a mixture-of-experts model,
@@ -217,7 +224,9 @@ def tensor_split(f, size, ranges=None):
         name = rd(u("<Q")).decode("utf8", "replace")
         nd = u("<I")
         rd(8 * nd)
-        u("<I")
+        ty = u("<I")
+        if types is not None:
+            types.add(ty)
         tensors.append((u("<Q"), name))
     head = f.tell() if hasattr(f, "tell") else None
     if head is None:
@@ -271,19 +280,34 @@ def split_bytes(path):
     return out
 
 
+def foreign_types(path):
+    """The weight types in a model (every part) that the engine does not read: [] when it reads them all (or the file
+    cannot be read: the engine says why then)."""
+    m = re.search(r"-(\d{5})-of-(\d{5})\.gguf$", path)
+    paths = [path[:m.start()] + f"-{k:05d}-of-{m.group(2)}.gguf" for k in range(1, int(m.group(2)) + 1)] if m else [path]
+    seen = set()
+    try:
+        for p in paths:
+            with open(p, "rb") as f:
+                tensor_split(f, os.path.getsize(p), None, seen)
+    except (OSError, ValueError, EOFError, struct.error):
+        return []
+    return sorted(seen - ENGINE_TYPES)
+
+
 def describe(path):
     m = header(path)
     arch = str(m.get("general.architecture", "?"))
     a = lambda k, d=None: m.get(f"{arch}.{k}", d)
     nextn = a("nextn_predict_layers", 0) or 0
     base = os.path.basename(path)
-    q = re.search(r"((?:UD-)?(?:IQ\d_\w+|Q\d_\w+|Q\d_\d|BF16|F16|F32|Q8_0|MXFP4\w*|TQ\d_\d))", base, re.I)
+    q = re.search(r"((?:UD-)?(?:PT?Q\d_\d|IQ\d_\w+|Q\d_\w+|Q\d_\d|BF16|F16|F32|Q8_0|MXFP4\w*|TQ\d_\d))", base, re.I)
     parts = re.search(r"-(\d{5})-of-(\d{5})\.gguf$", base)
     return {"arch": arch, "name": m.get("general.name") or base, "layers": a("block_count"), "context": a("context_length"),
             "embd": a("embedding_length"), "heads_kv": a("attention.head_count_kv"), "mtp": int(nextn) > 0,
             "template": bool(m.get("tokenizer.chat_template")), "quant": q.group(1) if q else "",
             "parts": int(parts.group(2)) if parts else 1, "ssm": a("ssm.state_size") is not None,
-            "experts": a("expert_count") or 0,
+            "experts": a("expert_count") or 0, "foreign": foreign_types(path), "types_v": 1,
             # a mixture of experts: where its bytes go (experts can stay in the PC's memory, an n-gram table on the disk)
             "split": split_bytes(path) if (a("expert_count") or 0) > 0 else None}
 
@@ -318,7 +342,8 @@ def scan(refresh=False):
         if ident:
             seen.add(ident)
         rec = old.get(path)
-        if not rec or rec.get("bytes0", rec.get("bytes")) != st.st_size or rec.get("mtime") != int(st.st_mtime):
+        if not rec or rec.get("bytes0", rec.get("bytes")) != st.st_size or rec.get("mtime") != int(st.st_mtime) \
+                or ("types_v" not in rec and rec.get("arch") != "?"):  # (kept from before the weight types were read)
             try:
                 d = describe(path)
             except Exception as e:

@@ -4018,6 +4018,7 @@ async function renderModels(look) {
     const vis = !m.vision ? "" : `<select class="vissel" data-id="${esc(m.id)}" aria-label="Vision of ${esc(m.label)}" title="Load this model with its vision projector, so it sees images (about 0.9 GB of the card, a few lanes)">`
       + (vf.length > 1 ? vf.map(x => `<option value="${esc(x.file)}"${cur === x.file ? " selected" : ""}>sees images: ${esc(x.file)} (${x.mb} MB)</option>`).join("") : `<option value="on"${cur === "on" ? " selected" : ""}>sees images</option>`)
       + `<option value="off"${cur === "off" ? " selected" : ""}>vision off</option></select>`;
+    if (m.unsupported) return `<span class="tag" title="${esc(m.unsupported)}">the engine cannot read it</span>`;
     return (S.newModels && S.newModels.has(m.id) ? '<span class="tag new">new</span>' : "") + vis
       + (m.mtp ? '<span class="tag d">MTP drafting</span>' : "") + (m.experts > 0 ? `<span class="tag" title="${m.experts} experts">mixture of experts</span>` : "");
   }
@@ -4039,7 +4040,8 @@ async function renderModels(look) {
       return td;
     }
     const a = btn("Load", "pri", async () => { try { await api("/api/model", { id: m.id }); toast("Loading " + m.label); status(); setTimeout(renderModels, 800); } catch (e) { toast(e.message); } });
-    a.disabled = st.status === "loading";
+    a.disabled = st.status === "loading" || !!m.unsupported;
+    if (m.unsupported) a.title = m.unsupported;
     // Delete: what goes is asked of the app first (every part, the vision file, the real file behind a cache link) and
     // shown in the confirmation; the files are deleted for good, so the space is free at once
     const del = btn("Delete", "danger ghost", async () => {
