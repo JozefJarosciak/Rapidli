@@ -840,6 +840,19 @@ WATCH_S = 30              # how often the watchdog looks at the engine
 FULL_MB = 400             # less free graphics memory than this: the card is overfull
 ROOMY_MB = 2500           # this much free beyond the margin while idle: more lanes fit than were fitted
 PROBE_TIGHT_MB = 3000     # "tight": less free graphics memory than this (with more, nothing can have spilled)
+READING_SLOW = 6          # with prompts read between two looks, a pass this many times the fitted one is a spill (else 2.5)
+
+
+def spill_pace(d_passes, d_ms, was_all, free, reading):
+    """Whether the engine's passes between two looks were slow enough to be memory that spilled to the PC: d_passes
+    writing passes took d_ms in all, against was_all ms a pass with every lane writing when fitted; free: MB of the card
+    free; reading: prompts were read between the looks. Never with 3 GB or more of the card free (nothing can have
+    spilled), and with prompts being read only far slower: a program's eight long prompts read at once made 16-lane
+    passes of 87 ms against 16 when fitted, with 3.9 GB of the card free, and the model was loaded again (40 s of 503s)
+    three times in one meeting, 26 Nov."""
+    if d_passes < 40 or free >= PROBE_TIGHT_MB:
+        return False
+    return d_ms / d_passes > was_all * (READING_SLOW if reading else 2.5) + 10
 
 
 def watchdog():
@@ -905,11 +918,12 @@ def watchdog():
             was_all = (STATE.get("fit") or {}).get("pass_ms_all")
             # (not for a mixture of experts in the PC's memory: its passes take as long as the experts they need that the
             # card's cache does not hold, which changes with what is written)
+            pre = int(st.get("prefill_passes") or 0)
             if last_ms is not None and passes is not None and was_all and not (STATE.get("fit") or {}).get("moe"):
                 d_passes, d_ms = passes - last_ms[0], n_ms - last_ms[1]
-                if d_passes >= 40 and d_ms / d_passes > was_all * 2.5 + 10:
+                if spill_pace(d_passes, d_ms, was_all, free, pre != last_ms[2]):
                     slow = (d_ms / d_passes, was_all, int(st.get("lanes") or 0))
-            last_ms = (passes, n_ms) if passes is not None else None
+            last_ms = (passes, n_ms, pre) if passes is not None else None
             # ... and so does Windows' count of the engine's memory that is in the PC's memory, when it has grown since the fit
             shared0 = (STATE.get("fit") or {}).get("shared_mb")
             over = 0

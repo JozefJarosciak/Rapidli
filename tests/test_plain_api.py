@@ -604,5 +604,12 @@ o = {x["ctx"]: x["lanes"] for x in FIT.ctx_options(FIT.CONTEXTS, 16, 16384, 0.06
 check("a 16-lane load with room on the card offers 32k", o[32768] >= 8 and o[16384] == 16 and o[8192] > 24 and o[65536] == 0, o)
 o = {x["ctx"]: x["lanes"] for x in FIT.ctx_options(FIT.CONTEXTS, 16, 16384, 0.0656, 64.6, 176, 0)}
 check("... and without spare room, as before", o[8192] == 24 and o[32768] == 0, o)
+# The watchdog: slow passes while long prompts are read are not taken for spilled memory
+sp = R.spill_pace
+check("8 long prompts at once, 87 ms against 16, 3.9 GB free: no reload", not sp(60, 60 * 87, 16, 3893, True))
+check("... nor with 1.5 GB free while prompts are read", not sp(60, 60 * 96, 23, 1500, True))
+check("a spill while only writing, 1.5 GB free: reloaded", sp(60, 60 * 96, 23, 1500, False))
+check("... and a crawl while reading, 1.5 GB free", sp(60, 60 * 300, 23, 1500, True))
+check("... but never with 3 GB or more free", not sp(60, 60 * 300, 23, 3000, False))
 print("ALL PASS" if not FAILED else f"{len(FAILED)} FAILED: " + "; ".join(FAILED))
 sys.exit(1 if FAILED else 0)
