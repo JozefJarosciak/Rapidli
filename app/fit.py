@@ -720,8 +720,21 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
     if lanes_fixed:
         lanes = max(8, min(int(lanes_fixed), MAX_SEQ - vault))
         say(f"{lanes} lanes, as set in the settings")
-    elif key in fits and fits[key]["lanes"] < lanes and not fresh:
-        lanes = max(8, min(lanes, int(fits[key]["lanes"] * 1.1)))    # it spilled at more before
+    # Fewer lanes only where the engine really spilled before (spilled_at: the lanes it spilled with), and only while
+    # other programs hold about as much of the card as then. (It was capped at the last fit's lanes and a tenth more: a
+    # fit made next to 15 GB of other programs held every later load to 8 lanes - each capped fit kept the next one at
+    # 8 - also with them down to 3.8 GB and room counted for 16, 26 Nov)
+    spilled_at = None
+    prev = fits.get(key) if not fresh else None
+    if not lanes_fixed and prev and prev.get("spilled_at") and lanes >= prev["spilled_at"]:
+        then = sum(mb for _, mb in prev.get("others") or [])
+        now = sum(mb for _, mb in others)
+        if now >= then - 1024:
+            spilled_at = prev["spilled_at"]
+            lanes = max(8, min(lanes, int(spilled_at * 0.95)))
+            say(f"{lanes} lanes: this model spilled with {spilled_at} at its last fit")
+        else:
+            say(f"other programs hold {(then - now) / 1024:.1f} GB less of the card than when this model spilled with {prev['spilled_at']} lanes: {lanes} lanes")
     # 2. the real start, checked
     for attempt in range(5):
         if attempt:
@@ -734,6 +747,7 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
             # Linux: an overfull card does not slow the engine down, the engine cannot get its memory and stops
             if "stopped while starting" not in str(e) or lanes <= 8 or attempt >= 4:
                 raise
+            spilled_at = min(spilled_at or lanes, lanes)
             lanes = max(8, int(lanes * 0.85))
             say(f"the engine could not start with that many lanes (the card is full): {lanes} lanes")
             continue
@@ -750,6 +764,7 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
                 say(f"only {total - used} MB of the card is free: {common['ctx_extra'] // 1024}k of conversation context")
                 continue
             if lanes > 8:
+                spilled_at = min(spilled_at or lanes, lanes)
                 lanes = max(8, lanes - int(need / max(1.0, per_lane)) - 1)
                 say(f"only {total - used} MB of the card is free: {lanes} lanes")
                 continue
@@ -758,6 +773,7 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
         # "starting with 91 lanes" for over 9 minutes at 100% of the card, 19 Nov. It takes ~1 s when it fits.)
         w = workout(port, lanes, limit=WORKOUT_SPILL_S)
         if (w is None or w > WORKOUT_SPILL_S) and lanes > 8 and attempt < 4:
+            spilled_at = min(spilled_at or lanes, lanes)
             lanes = max(8, int(lanes * 0.8))
             say(f"the first pass took {'over a minute' if w is None else f'{w:.0f} s'}: memory spilled to the PC, {lanes} lanes")
             continue
@@ -790,6 +806,7 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
             say(f"slower than the probe with no memory spilled: the attention cache is read on every pass, "
                 f"{common['ctx_extra'] // 1024}k of conversation context, {lanes} lanes")
             continue
+        spilled_at = min(spilled_at or lanes, lanes)
         lanes = max(8, int(lanes * 0.85))
         say(f"slower than the probe: memory spilled to the PC, {lanes} lanes")
     st = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/stats", timeout=5).read())
@@ -802,7 +819,8 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
            "spec": st.get("spec", 0), "spec_mtp": st.get("spec_mtp", st.get("spec", 0)), "spec_lookup": st.get("spec_lookup", 0), "at": time.strftime("%Y-%m-%d %H:%M"), "used_by_others_mb": None,
            "shared_mb": spilled_mb(eng.pid(port)),     # the engine's memory in the PC's memory when it fitted (see spilled_mb)
            "free_mb": total - used,             # what the card had left next to the engine when it was fitted
-           "others": others}                    # other programs that held 500 MB or more of the card
+           "others": others,                    # other programs that held 500 MB or more of the card
+           "spilled_at": spilled_at if spilled_at and spilled_at > lanes else None}   # the lanes it spilled with, if it did
     out["vision"] = bool(st.get("vision"))
     # (as for a mixture of experts: a fit whose speed checks were cut short is not kept as the baseline)
     if not lanes_fixed and max(ms, ma) < 10000:
