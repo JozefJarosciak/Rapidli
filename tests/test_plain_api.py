@@ -575,5 +575,28 @@ with tempfile.TemporaryDirectory() as td:
     finally:
         R.STATE["models"] = keep_models
         R.STATE.update(keep_state)
+# Get models: files the engine cannot read are not listed, and their download is refused
+import downloads as DL   # noqa: E402
+
+check("PrismML's PTQ1_0 and PQ2_0 are known by their names", DL.not_read("Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf") == "PTQ1_0"
+      and DL.not_read("Ternary-Bonsai-2.5-27B-PQ2_0.gguf") == "PQ2_0")
+check("... the usual quantizations are not", not any(DL.not_read(f"M-{q}.gguf") for q in ("Q2_0", "Q4_K_M", "IQ2_XXS", "Q8_0", "BF16", "TQ1_0", "UD-Q4_K_XL")))
+keep_unread = DL.unreadable
+DL.unreadable = lambda repo, file, token="": ["type 150"] if "odd" in file else []
+try:
+    try:
+        DL.start("o/r", "M-PTQ1_0.gguf", tempfile.gettempdir())
+        refused = ""
+    except ValueError as e:
+        refused = str(e)
+    check("a download of a PTQ1_0 file is refused with the reason", "PTQ1_0" in refused and "cannot read" in refused, refused)
+    try:
+        DL.start("o/r", "M-odd-Q4_0.gguf", tempfile.gettempdir())
+        refused = ""
+    except ValueError as e:
+        refused = str(e)
+    check("... and one whose tensors hold a type the engine does not read, whatever its name", "type 150" in refused, refused)
+finally:
+    DL.unreadable = keep_unread
 print("ALL PASS" if not FAILED else f"{len(FAILED)} FAILED: " + "; ".join(FAILED))
 sys.exit(1 if FAILED else 0)

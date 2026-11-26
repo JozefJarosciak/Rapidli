@@ -33,7 +33,7 @@ def files(repo, token=""):
     out = []
     for it in items:
         p = it.get("path", "")
-        if it.get("type") == "file" and p.lower().endswith(".gguf"):
+        if it.get("type") == "file" and p.lower().endswith(".gguf") and not not_read(p):
             size = (it.get("lfs") or {}).get("size") or it.get("size") or 0
             out.append({"file": p, "bytes": size, "gb": round(size / 2**30, 2), "mmproj": "mmproj" in p.lower(),
                         "sha256": (it.get("lfs") or {}).get("oid") or ""})
@@ -61,6 +61,10 @@ def start(repo, file, folder, token="", connections=6):
     parts = file.split("/")
     if not file or "\\" in file or ":" in file or any(x in ("", ".", "..") for x in parts):
         raise ValueError("not a file of the model")
+    bad = not_read(file) or (", ".join(unreadable(repo, file, token)) if "mmproj" not in file.lower() else "")
+    if bad:
+        raise ValueError(f"{os.path.basename(file)} is stored as {bad}, which Rapidli's engine cannot read: it is not downloaded. "
+                         "Choose another file of the model (Q2_0, Q4_K_M, ...).")
     path = os.path.join(folder, repo.replace("/", "--"), *parts)
     with _lock:
         for j in _jobs.values():
@@ -139,7 +143,19 @@ SORTS = {"trending": "trendingScore", "downloads": "downloads", "likes": "likes"
 NOT_CHAT_TASK = {"text-to-image", "image-to-image", "text-to-video", "image-to-video", "text-to-speech", "text-to-audio",
                  "automatic-speech-recognition", "feature-extraction", "sentence-similarity", "audio-to-audio", "image-to-3d",
                  "text-to-3d", "unconditional-image-generation", "video-to-video", "text-ranking", "audio-classification"}
-QUANT = r"(?i)[-._]((?:i\d-)?(?:q\d+(?:_[a-z0-9]+)*|bf16|f16|f32|fp16|iq\d+(?:_[a-z0-9]+)*|tq\d(?:_\d)?))(?=[-._]|$)"
+QUANT = r"(?i)[-._]((?:i\d-)?(?:pt?q\d_\d|q\d+(?:_[a-z0-9]+)*|bf16|f16|f32|fp16|iq\d+(?:_[a-z0-9]+)*|tq\d(?:_\d)?))(?=[-._]|$)"
+
+
+# Quantizations Rapidli's engine cannot read, by the name of a file: PrismML's PTQ1_0 and PQ2_0 need their own llama.cpp
+# (a PTQ1_0 file was downloaded for Ternary-Bonsai-2.5 and then would not load, 26 Nov). Such files are not listed, and
+# a download is refused when the file's table of tensors holds a weight type the engine does not read (unreadable()).
+NOT_READ = re.compile(r"(?i)^p(t?)q\d_\d$")
+
+
+def not_read(file):
+    """The quantization in a file's name when the engine cannot read it ("PTQ1_0"), else ""."""
+    q = re.search(QUANT, os.path.basename(str(file))[:-5])
+    return q.group(1).upper() if q and NOT_READ.match(q.group(1)) else ""
 
 
 def _get(url, token="", timeout=20):
@@ -295,6 +311,37 @@ def file_split(repo, file, token=""):
 ABILITIES = os.path.join(os.path.dirname(SPLITS), "hf-abilities.json")
 
 
+def unreadable(repo, file, token=""):
+    """The weight types in a GGUF file on Hugging Face that the engine does not read, by name ("PTQ1_0", "type 150"), from
+    its table of tensors (ranged reads of its start, a few MB); [] when it reads them all or that cannot be told (the
+    engine says why at the load then). Kept in data/hf-abilities.json."""
+    import models
+    key = f"types|{repo}|{file}"
+    with _splits_lock:
+        try:
+            kept = json.load(open(ABILITIES, encoding="utf8"))
+        except Exception:
+            kept = {}
+    if key in kept:
+        return kept[key]
+    seen = set()
+    try:
+        url = HUB + "/" + urllib.parse.quote(repo, safe="/") + "/resolve/main/" + urllib.parse.quote(file)
+        models.tensor_split(_Ranged(url, token), 0, None, seen)
+    except Exception:
+        return []
+    out = [models.TYPE_NAMES.get(t, f"type {t}") for t in sorted(seen - models.ENGINE_TYPES)]
+    with _splits_lock:
+        try:
+            kept = json.load(open(ABILITIES, encoding="utf8"))
+        except Exception:
+            kept = {}
+        kept[key] = out
+        os.makedirs(os.path.dirname(ABILITIES), exist_ok=True)
+        json.dump(kept, open(ABILITIES, "w", encoding="utf8"), indent=1)
+    return out
+
+
 def abilities(repo, file, token=""):
     """What a GGUF file on Hugging Face can do, read from its header (its first part's, a few MB, ranged reads):
     {"mtp": bool (an MTP head: Rapidli drafts with it), "experts": n (a mixture of experts), "arch", "context"}.
@@ -358,6 +405,8 @@ def detail(repo, token=""):
     for f in files:
         q = re.search(QUANT, os.path.basename(f["file"])[:-5])
         f.update(gb=round(f["bytes"] / 2**30, 2), mmproj="mmproj" in f["file"].lower(), quant=(q.group(1).upper() if q else ""))
+    hidden = [{"file": f["file"], "quant": f["quant"]} for f in files if not_read(f["file"])]
+    files = [f for f in files if not not_read(f["file"])]
     files.sort(key=lambda x: (x["mmproj"], x["bytes"]))
     lic = card.get("license")
     base = card.get("base_model")
@@ -366,4 +415,4 @@ def detail(repo, token=""):
             "license": lic if isinstance(lic, str) else (lic[0] if lic else ""), "base": base if isinstance(base, str) else (base[0] if base else ""),
             "params": gg.get("total"), "arch": gg.get("architecture") or "", "context": gg.get("context_length"),
             "tags": [t for t in (it.get("tags") or []) if ":" not in t and t not in ("gguf", "region:us")][:14],
-            "files": files, "url": HUB + "/" + repo}
+            "files": files, "hidden": hidden, "url": HUB + "/" + repo}

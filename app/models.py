@@ -170,7 +170,7 @@ def header(path, want_template=True):
 # the reason ("the engine stopped while starting" said nothing): PrismML's PTQ1_0 (type 143) needs their own llama.cpp
 # and was downloaded for Ternary-Bonsai-2.5 (26 Nov).
 ENGINE_TYPES = set(range(67))
-TYPE_NAMES = {143: "PTQ1_0", 144: "PQ2_0"}
+TYPE_NAMES = {142: "PQ2_0", 143: "PTQ1_0"}
 
 
 EXPERTS_RE = re.compile(r"\.ffn_(up|down|gate|gate_up)_(ch|)exps")     # the routed experts (as the engine's --experts-ram)

@@ -546,7 +546,7 @@ def cannot_load(m):
     alt = [label(x) for x in (STATE["models"] or []) if x.get("repo") == m.get("repo") and x["id"] != m["id"]
            and not x.get("foreign") and x.get("chat")]
     return (f"{label(m)} is stored as {kinds}, a weight type Rapidli's engine cannot read yet"
-            + (" (it needs PrismML's own llama.cpp)" if any(t in (143, 144) for t in bad) else "")
+            + (" (it needs PrismML's own llama.cpp)" if any(t in (142, 143) for t in bad) else "")
             + (f". This model's {alt[0]} loads." if alt else "."))
 
 

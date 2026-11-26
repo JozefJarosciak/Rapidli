@@ -4220,7 +4220,8 @@ async function renderDownloads() {
       <div class="hubstats">${stats.map(x => `<div><b title="${esc(x[0])}">${esc(x[0])}</b><span>${x[1]}</span></div>`).join("")}</div>
       <div class="habil" id="h-abil">${j.files.some(f => !kind(f)) ? '<span class="lbl">Abilities</span><span class="note" style="margin:0">reading a file\'s header…</span>' : ""}</div>
       ${j.tags.length ? `<div class="htags">${j.tags.slice(0, TAGS).map(t => `<span class="tag">${esc(t)}</span>`).join("")}${j.tags.length > TAGS ? `<button class="tag more" id="h-tagmore">+${j.tags.length - TAGS} more</button>` : ""}</div>` : ""}
-      ${files.length ? `<table class="tbl hfiles"><thead><tr><th>File</th><th class="r">Size</th><th>Your card</th><th></th></tr></thead><tbody>${files.map(row).join("")}</tbody></table>` : '<p class="note" style="margin:0">This repository has no GGUF files.</p>'}
+      ${(j.hidden || []).length ? `<p class="note" style="margin:0 0 8px">Not listed: ${j.hidden.length} ${j.hidden.length > 1 ? "files" : "file"} stored as ${esc([...new Set(j.hidden.map(h => h.quant))].join(", "))}, which Rapidli's engine cannot read.</p>` : ""}
+      ${files.length ? `<table class="tbl hfiles"><thead><tr><th>File</th><th class="r">Size</th><th>Your card</th><th></th></tr></thead><tbody>${files.map(row).join("")}</tbody></table>` : `<p class="note" style="margin:0">This repository has no GGUF files${(j.hidden || []).length ? " that Rapidli can read" : ""}.</p>`}
       ${j.files.some(f => f.mmproj) && j.files.some(f => !f.mmproj) ? '<p class="note" style="margin:10px 0 0">To let the model see images, download a vision projector too.</p>' : ""}`;
     const tm = $("h-tagmore"); if (tm) tm.onclick = () => { tm.parentElement.innerHTML = j.tags.map(t => `<span class="tag">${esc(t)}</span>`).join(""); };
     // what it can do, read from the header of its smallest model file (every quantization of a repository has the same
