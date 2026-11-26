@@ -570,6 +570,18 @@ def probe_budget(path, common, margin, mmproj=None, lanes=8):
     return out
 
 
+def ctx_options(contexts, lanes, chosen, per_cell, per_lane, most, spare_mb=0):
+    """The lanes each conversation context leaves ([{"ctx", "lanes"}], 0 = it does not fit), from the lanes the engine
+    runs with at `chosen` and `spare_mb`: the card's memory left free beyond the margin. That spare room counts only when
+    the lanes were held below what fits (a program's lane maximum, or a number set in the settings): counted from the 16
+    lanes a program asked for, a 32k context came to 0 lanes and the context menu offered 8k and 16k only, with room for
+    38 lanes at 16k on the card (26 Nov)."""
+    room = lanes + max(0, spare_mb) / max(1.0, per_lane * LANE_EXTRA)
+    # (the context in use: the lanes it runs with)
+    return [{"ctx": c, "lanes": int(lanes) if c == chosen else max(0, int(min(most, room + (chosen - c) * per_cell / max(1.0, per_lane))))}
+            for c in contexts]
+
+
 def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=print, kv=None, fresh=False, ctx_max=262144, mmproj=None, lanes_fixed=None, note=None,
         lanes_max=None):
     """Starts the engine on `path` with as many lanes as fit (or lanes_fixed, when the user set a number; at most
@@ -647,8 +659,8 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
             used, total = card()
             # (room for a fifth more lanes at least: the lanes are counted with their buffers, so a little room is always
             # left, and a kept fit of 158 lanes was fitted again for 156 on every load, 19 Nov)
-            roomy = (total - used - margin_with(margin, holders(eng.pid(port)))
-                     > max(10, 0.2 * f0["lanes"]) * f0.get("per_lane_mb", 60) * LANE_EXTRA)
+            spare = total - used - margin_with(margin, holders(eng.pid(port)))
+            roomy = spare > max(10, 0.2 * f0["lanes"]) * f0.get("per_lane_mb", 60) * LANE_EXTRA
             whole = all_ok(f0["lanes"], ma, ms) and (not f0.get("pass_ms_all") or ma <= f0["pass_ms_all"] * 1.8 + 6)
             # (not when a program's lane maximum is reached: its every load was fitted again, 25 Nov)
             if roomy and f0["lanes"] < cap(MAX_SEQ - vault):
@@ -656,6 +668,9 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
                 note("refit")
             elif whole and ms <= f0["pass_ms_8"] * 1.6 + 4 and (not f0.get("spec_s") or (ss <= f0["spec_s"] * 3 + 0.5 and ss <= SPEC_SPILL_S)):
                 st = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/stats", timeout=5).read())
+                if (lanes_fixed or lanes_max) and f0.get("per_lane_mb") and f0.get("per_cell_mb"):
+                    f0 = {**f0, "options": ctx_options(contexts, f0["lanes"], int(f0.get("ctx_extra") or 8192), f0["per_cell_mb"],
+                                                       f0["per_lane_mb"], MAX_SEQ - vault, spare)}
                 return {**f0, "spec": st.get("spec", 0), "spec_mtp": st.get("spec_mtp", st.get("spec", 0)), "spec_lookup": st.get("spec_lookup", 0), "pass_ms_8": round(ms, 1), "pass_ms_all": round(ma, 1), "cached": True}
             else:
                 say("slower than when fitted (other programs hold more of the card now): fitting again")
@@ -814,7 +829,9 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
     # without a start, and 52 lanes were noted for an engine running 62 (23 Nov)
     lanes = int(st.get("lanes") or lanes)
     chosen = common["ctx_extra"]
-    options = [{"ctx": c, "lanes": max(0, int(min(MAX_SEQ - vault, lanes + (chosen - c) * per_cell / max(1.0, per_lane))))} for c in contexts]
+    used, total = card()
+    spare = total - used - margin_with(margin, holders(eng.pid(port))) if (lanes_fixed or lanes_max) else 0
+    options = ctx_options(contexts, lanes, chosen, per_cell, per_lane, MAX_SEQ - vault, spare)
     out = {"lanes": lanes, "per_lane_mb": round(per_lane, 1), "per_cell_mb": round(per_cell, 4), "ctx_extra": chosen, "options": options, "model_mb": round(nums["model"]), "pass_ms_8": round(ms, 1), "pass_ms_all": round(ma, 1), "spec_s": round(ss, 2) if ss else None,
            "spec": st.get("spec", 0), "spec_mtp": st.get("spec_mtp", st.get("spec", 0)), "spec_lookup": st.get("spec_lookup", 0), "at": time.strftime("%Y-%m-%d %H:%M"), "used_by_others_mb": None,
            "shared_mb": spilled_mb(eng.pid(port)),     # the engine's memory in the PC's memory when it fitted (see spilled_mb)

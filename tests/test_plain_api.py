@@ -598,5 +598,11 @@ try:
     check("... and one whose tensors hold a type the engine does not read, whatever its name", "type 150" in refused, refused)
 finally:
     DL.unreadable = keep_unread
+# The context menu's sizes: counted from the room on the card when a program held the lanes below what fits
+import fit as FIT   # noqa: E402
+o = {x["ctx"]: x["lanes"] for x in FIT.ctx_options(FIT.CONTEXTS, 16, 16384, 0.0656, 64.6, 176, 1848)}
+check("a 16-lane load with room on the card offers 32k", o[32768] >= 8 and o[16384] == 16 and o[8192] > 24 and o[65536] == 0, o)
+o = {x["ctx"]: x["lanes"] for x in FIT.ctx_options(FIT.CONTEXTS, 16, 16384, 0.0656, 64.6, 176, 0)}
+check("... and without spare room, as before", o[8192] == 24 and o[32768] == 0, o)
 print("ALL PASS" if not FAILED else f"{len(FAILED)} FAILED: " + "; ".join(FAILED))
 sys.exit(1 if FAILED else 0)

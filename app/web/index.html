@@ -1472,6 +1472,10 @@ $("gauge").onclick = () => {
     items.push({ head: `This chat is ${fmtK(cx.full)} tokens. The ${k(limit)} context holds ${fmtK(cx.used)} of it: ${ctxCutText(cx)}. `
       + (holds ? `${k(holds.ctx)} would hold all of it (≈ ${holds.lanes} lanes).` : "No context that fits the card holds all of it.") });
   }
+  // (a program loaded it through the API with its own lanes and context: said, so its 16 lanes do not read as all the
+  // card holds, 26 Nov)
+  if (s.api_load) items.push({ head: "Loaded by a program through the API" + (s.api_load.lanes ? `, with ${s.api_load.lanes} lanes at most` : "")
+    + (s.api_load.context ? ` and ${k(s.api_load.context)} of context` : "") + ". A size chosen here loads it again with your settings (lanes as many as fit)." });
   items.push(
     { key: "auto", label: "Automatic", side: cur === "auto" ? k(limit) : "", sub: "the largest that keeps 48 lanes or more", on: cur === "auto" });
   for (const o of (s.ctx_options || [])) {

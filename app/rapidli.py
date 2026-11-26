@@ -614,6 +614,19 @@ def set_template_for(m):
     return kind, think
 
 
+def api_load(m):
+    """The API's options of the load in use when a program loaded model m (POST /api/v1/models/load), else None."""
+    o = STATE.get("load_opts")
+    return o if o and m and STATE.get("load_opts_model") == m.get("id") else None
+
+
+def ctx_shown(m):
+    """The conversation context the menu marks as chosen: the one a program's load asked for, else the setting (the
+    setting's 8k was ticked while a program's 16k was loaded, 26 Nov)."""
+    o = api_load(m) or {}
+    return int(o["context"]) if isinstance(o.get("context"), int) else ctx_setting(m)
+
+
 def ctx_setting(m):
     try:
         v = json.load(open(STATE_FILE, encoding="utf8")).get("ctx", {}).get(m["id"])
@@ -3139,7 +3152,8 @@ class Handler(BaseHTTPRequestHandler):
                             "model": {"id": m["id"], "label": label(m), "gb": round(m["bytes"] / 2**30, 1), "arch": m.get("arch"), "mtp": m.get("mtp"),
                                       "thinking": fanmod.TPL.get("levels", []) if STATE["status"] == "ready" else []} if m else None,
                             "lanes": st.get("lanes"), "spec": st.get("spec", 0), "ctx_limit": max(st.get("ctx_extra") or 0, 8 * (st.get("ctx_lane") or 300)) if st else CTX_EXTRA,
-                            "fit": STATE.get("fit") or {}, "ctx_setting": ctx_setting(m) if m else CTX_EXTRA,
+                            "fit": STATE.get("fit") or {}, "ctx_setting": ctx_shown(m) if m else CTX_EXTRA,
+                            "api_load": {k: v for k, v in (api_load(m) or {}).items() if k in ("lanes", "context", "margin_mb")} or None,
                             "ctx_options": (STATE.get("fit") or {}).get("options") or [], "ctx_max": m.get("context") if m else None,
                             "vision": bool(st.get("vision")), "can_see": bool(m and vision_files(m)), "engine": bool(st),
                             "spec_ctx": st.get("spec_ctx"), "vault": st.get("vault"), "ctx_lane": st.get("ctx_lane"), "loaded_at": STATE.get("loaded_at"),
