@@ -139,15 +139,15 @@ def transcribe(pcm):
     """The text in a piece of speech: pcm is 16 kHz mono 16-bit little-endian. Raises ValueError for a bad piece and
     RuntimeError when the recognizer cannot run."""
     global _used
-    import numpy as np
     if len(pcm) % 2:
         raise ValueError("the audio is not 16-bit samples")
     if len(pcm) > MAX_S * RATE * 2:
         raise ValueError(f"a piece of speech may last {MAX_S} s at most")
-    audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
-    if len(audio) < RATE // 10:
+    if len(pcm) // 2 < RATE // 10:
         return ""
-    m = load()
+    m = load()                     # (raises with what to install when the packages are missing)
+    import numpy as np
+    audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
     with _lock:
         _used = time.time()
         return punctuate((m.recognize(audio, sample_rate=RATE) or "").strip())

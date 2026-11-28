@@ -727,6 +727,12 @@ _keep_av = L.available
 L.available = lambda: "Speech input needs two Python packages"
 check("... without its packages it says so and does not load", L.status() == {"available": False, "state": "off",
       "why": "Speech input needs two Python packages", "model": L.NAME} and L.warm()["available"] is False)
+try:
+    L.transcribe(b"\0\0" * L.RATE)
+    said = ""
+except RuntimeError as e:
+    said = str(e)
+check("... and a piece sent then is answered with what to install", "Python packages" in said, said)
 L.available = _keep_av
 check("... a sentence that opens like a question gets its question mark",
       L.punctuate("Can you write a summary of the meeting. And list the action items.") == "Can you write a summary of the meeting? And list the action items."
