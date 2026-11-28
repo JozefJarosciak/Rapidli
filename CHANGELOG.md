@@ -1,6 +1,8 @@
 # Changelog
 
-## Since 0.9.3
+## 0.9.4: hands-free by voice (28 Nov 2026)
+
+The app only: the engine downloads are those of 0.9.3 (an engine from 0.9.3 needs no change).
 
 - **Send by voice**: saying "send" as the last sentence before a pause ("…how the zeta function works? Send it.")
   takes the command off and sends the message, hands-free. Also "send it", "send now", "submit", with "okay" before it,
