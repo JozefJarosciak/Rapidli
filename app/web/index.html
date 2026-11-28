@@ -4551,7 +4551,7 @@ async function micStart() {
   const a = input.selectionStart ?? input.value.length, b = input.selectionEnd ?? a;
   Object.assign(MIC, { on: true, stream, ctx, src, tap, rate: ctx.sampleRate, acc: 0, n: 0, pos: 0, buf: [],
     floor: 0.003, lvl: 0, frames: 0, pre: [], utt: null, run: 0, quiet: 0, lastSpeech: Date.now(), parts: [], ids: 0,
-    before: input.value.slice(0, a), after: input.value.slice(b), chain: Promise.resolve(), ready: st.state === "ready", busyPartial: false });
+    before: input.value.slice(0, a), after: input.value.slice(b), chain: Promise.resolve(), ready: st.state === "ready", busyPartial: false, sendWord: false });
   tap.port.onmessage = e => micFeed(e.data);
   src.connect(tap);
   const btn = $("micbtn"); btn.classList.add("on"); btn.classList.toggle("wait", !MIC.ready); btn.setAttribute("aria-pressed", "true");
@@ -4568,9 +4568,9 @@ function micBars(l) {
   for (let i = 0; i < bars.length; i++) bars[i].style.height = Math.round(4 + 14 * l * shape[i] * (0.75 + 0.5 * Math.random())) + "px";
 }
 function micHint(t) {
-  $("recsay").textContent = t ? t.replace(/^Listening[.:]\s*/, "") : (MIC.ready ? "Listening… speak, and pause to let the words in" : "Getting the speech model ready… your words are kept");
+  $("recsay").textContent = t ? t.replace(/^Listening[.:]\s*/, "") : (MIC.ready ? "Listening… pause, then say “send” to send" : "Getting the speech model ready… your words are kept");
   const h = $("hint"); h.classList.add("listening");
-  h.textContent = t || (MIC.ready ? "Listening: your words appear as you speak. Click the microphone or press Esc to stop; Enter stops and sends."
+  h.textContent = t || (MIC.ready ? "Listening: your words appear as you speak. Say “send” at the end to send; click the microphone or press Esc to stop; Enter stops and sends."
     : "Listening. Getting the speech model ready, your words are kept meanwhile…");
 }
 async function micWaitReady() {
@@ -4631,7 +4631,7 @@ async function micPartial() {
   try {
     const t = await micAsk(micPcm(u.frames));
     const p = MIC.parts.find(x => x.id === u.id);
-    if (p && !p.final) { p.text = t; micShow(); }
+    if (p && !p.final) { p.text = micSendCut(t)[0]; micShow(); }
   } catch (e) { } finally { MIC.busyPartial = false; }
 }
 // a pause (or the longest piece): its final text, in order behind the pieces before it
@@ -4642,10 +4642,27 @@ function micClose() {
   MIC.chain = MIC.chain.then(async () => {
     const p = MIC.parts.find(x => x.id === u.id);
     if (p) p.pcm = pcm;
-    try { const t = await micAsk(pcm); if (p) { p.text = t; p.final = true; } }
+    try {
+      const t = await micAsk(pcm);
+      if (p) {
+        const [rest, go] = micSendCut(t);
+        p.text = go ? rest : t; p.final = true;
+        if (go) { if (!rest) p.pcm = null; MIC.sendWord = true; }   // (a piece that was only the command is left out of the polish)
+      }
+    }
     catch (e) { if (p) p.final = true; toast("Speech input: " + e.message); }
     micShow();
+    if (MIC.sendWord && MIC.on) { micHint("Sending…"); sendNow(); }
   });
+}
+// A spoken "send" sends: the command as its own sentence at the end of a piece (said before a pause), in English or
+// in Czech, Slovak or German, with "ok" / "and" / "now" before it. "Write an email and send it." stays text.
+const MIC_SEND_WORDS = "(?:(?:ok(?:ay)?|and|now|a|tak)[,\\s]+)?(?:send(?: it| this| now| the message)?|submit(?: it)?|pošli(?: to)?|odošli(?: to)?|odešli(?: to)?|odoslať|odeslat|abschicken|absenden|senden)[\\s.!…]*$";
+const MIC_SEND = new RegExp("(^|[.?!…]\\s+)" + MIC_SEND_WORDS, "i");
+const MIC_SEND_LOOSE = new RegExp("(^|[.?!…,;]\\s+)" + MIC_SEND_WORDS, "i");   // (after the polish, which may join it with a comma)
+function micSendCut(t, loose) {
+  const m = (t || "").match(loose ? MIC_SEND_LOOSE : MIC_SEND);
+  return m ? [t.slice(0, m.index + m[1].length).trim(), true] : [t || "", false];
 }
 function micJoin(a, b) { return !a ? b : !b ? a : a + (/\s$/.test(a) ? "" : " ") + b; }
 function micShow() {
@@ -4693,6 +4710,9 @@ function micStop(drop) {
   clearInterval(MIC.clock); $("recbar").hidden = true; micBars(0);
   if (!drop && MIC.parts.some(p => !p.final)) micHint("Writing down the last words…");
   MIC.stopping = (drop ? Promise.resolve() : MIC.chain.then(micPolish)).then(() => {
+    // (the polish read the command again with the words before it: it is taken off once more)
+    const last = [...MIC.parts].reverse().find(p => p.text);
+    if (MIC.sendWord && last) last.text = micSendCut(last.text, true)[0].replace(/[,;]$/, ".");
     if (!drop) micShow();
     input.readOnly = false; $("hint").classList.remove("listening"); $("hint").textContent = MIC.hint || $("hint").textContent;
     MIC.stopping = null; if (!drop) input.focus();

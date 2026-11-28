@@ -1,5 +1,12 @@
 # Changelog
 
+## Since 0.9.3
+
+- **Send by voice**: saying "send" as the last sentence before a pause ("…how the zeta function works? Send it.")
+  takes the command off and sends the message, hands-free. Also "send it", "send now", "submit", with "okay" before it,
+  and Czech, Slovak and German ("pošli to", "odošli", "absenden"). Only a sentence of its own counts: "Write an email
+  and send it." stays text.
+
 ## 0.9.3: speak instead of typing, PTQ1_0, the picture reader on the processor (28 Nov 2026)
 
 - **Speak instead of typing**: a microphone button in the message box. The recording is cut at your pauses and each
