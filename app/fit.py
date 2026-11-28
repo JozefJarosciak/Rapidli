@@ -570,6 +570,21 @@ def probe_budget(path, common, margin, mmproj=None, lanes=8):
     return out
 
 
+def asked_ctx(want, probe, per_cell, free_mb, margin):
+    """The conversation context to start with after the probe: the one asked for (`want`), when the probe ran with
+    less (`probe`: probe_budget cut it on a card other programs hold much of) and the card's `free_mb` next to the probe
+    leave room for it with half the margin, and 1 GB at least, still free; else the largest size in between that does;
+    else the probe's. Fewer lanes are fitted around it: a program asks for its context because its prompts need it
+    (a refit beside another program cut a program's 16k to 8k, 27 Nov)."""
+    if probe >= want:
+        return probe
+    floor = max(1024, margin * FREE_SHARE)
+    for c in sorted({want, *[c for c in CONTEXTS if probe < c < want]}, reverse=True):
+        if free_mb - (c - probe) * per_cell >= floor:
+            return c
+    return probe
+
+
 def ctx_options(contexts, lanes, chosen, per_cell, per_lane, most, spare_mb=0):
     """The lanes each conversation context leaves ([{"ctx", "lanes"}], 0 = it does not fit), from the lanes the engine
     runs with at `chosen` and `spare_mb`: the card's memory left free beyond the margin. That spare room counts only when
@@ -583,14 +598,16 @@ def ctx_options(contexts, lanes, chosen, per_cell, per_lane, most, spare_mb=0):
 
 
 def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=print, kv=None, fresh=False, ctx_max=262144, mmproj=None, lanes_fixed=None, note=None,
-        lanes_max=None):
+        lanes_max=None, lanes_try=None):
     """Starts the engine on `path` with as many lanes as fit (or lanes_fixed, when the user set a number; at most
     lanes_max, when the API's load asks for a maximum).
     mmproj: the vision projector to load with the model.
     vault: parked states the engine can hold at once (RAPIDLI_VAULT): many lanes that each go on past their own
     ~300 tokens keep their state parked rather than reading the prompt again (~6 MB a slot on a 35B).
     note(event, seconds): told when the start takes longer than planned: "refit" (the kept fit did not hold, fitting
-    again) and "restart" (one more engine start, about `seconds` long). -> {"lanes", "spec", ...}"""
+    again) and "restart" (one more engine start, about `seconds` long).
+    lanes_try: a quick refit (the watchdog): the kept fit's numbers with this many lanes at most, one start and its
+    check instead of a probe; a full fit when that does not hold. -> {"lanes", "spec", ...}"""
     note = note or (lambda *a: None)
     # the drafting context holds a follow-up with its conversation (drafted from the conversation as /spec's parked
     # prefix): as large as the conversation context, 8,192 at most. At 4,096 a follow-up after one long answer no longer
@@ -629,8 +646,20 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
         return fit_moe(path, sp, common, margin, port, say, note, cap(lanes_fixed or MOE_LANES) if lanes_max else lanes_fixed, key)
     # 0. a model fitted before: start with its lanes and check that nothing spilled
     asked, asked_vault = dict(common), vault
-    if reuses(key, fresh, lanes_fixed):
+    k0 = fits.get(key) or {}
+    # (not a kept fit whose conversation context is smaller than the one asked for: a refit on a card another program
+    # had filled cut a program's 16k to 8k and kept it for its settings, so its next load started with 8k too, 27 Nov),
+    # once other programs hold 1 GB less of the card than then (a card that never has room for it keeps its kept fit)
+    short_ctx = (not auto and int(k0.get("ctx_extra") or common["ctx_extra"]) < int(common["ctx_extra"])
+                 and sum(mb for _, mb in k0.get("others") or []) > sum(mb for _, mb in holders(eng.pid(port)) or []) + 1024)
+    # a quick refit: the kept fit's numbers with fewer lanes, one engine start and its check instead of a probe (the
+    # watchdog's full refit took 68 s, its probe 35 of them, 27 Nov; a load from a kept fit takes about 17)
+    quick = bool(lanes_try) and bool(k0.get("pass_ms_8")) and not lanes_fixed and not short_ctx
+    if (reuses(key, fresh, lanes_fixed) and not short_ctx) or quick:
         f0 = fits[key]
+        if quick:
+            f0 = {**f0, "lanes": cap(max(8, min(int(lanes_try), int(f0["lanes"]))))}
+            say(f"fitting again from the numbers measured when it was fitted: {f0['lanes']} lanes")
         common["ctx_extra"] = int(f0.get("ctx_extra") or common["ctx_extra"])
         # (the parked states and the drafting context as the probe cut them: a kept fit of Inkling started with 80
         # parked states again and filled the card)
@@ -722,6 +751,14 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
         say(f"other programs hold {sum(mb for _, mb in others) / 1024:.1f} GB of the card, and that changes: {keep} MB are left free rather than {margin}")
     free = total - used - keep
     probe_ctx = common["ctx_extra"]
+    if not auto and probe_ctx < int(asked["ctx_extra"]):
+        c = asked_ctx(int(asked["ctx_extra"]), probe_ctx, per_cell, total - used, margin)
+        if c > probe_ctx:
+            common["ctx_extra"] = c
+            say(f"{c // 1024}k of conversation context" + (", as asked" if c == int(asked["ctx_extra"]) else f" ({int(asked['ctx_extra']) // 1024}k asked)")
+                + f" (the probe read {probe_ctx // 1024}k): fewer lanes rather than less context")
+        else:
+            say(f"only {probe_ctx // 1024}k of conversation context fits next to what other programs hold now ({int(asked['ctx_extra']) // 1024}k asked)")
     # (a lane takes about a quarter more than its states: the engine's buffers grow with the lane count. Without it the
     # first start spilled every time and was found out minutes later: 195 lanes counted where 156 fit, 138 for 110,
     # 78 for 66, 19 Nov)
@@ -813,6 +850,10 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
         # attention cache on every pass (Inkling-2-Mini Q2_K_XL, 23 Nov: 8 lanes 35 ms a pass next to 8k of context, 70 ms
         # next to 32k; taken for spilled memory, it was cut from 23 lanes to 9 while the 32k stayed). Back to the probe's
         # context, with the lanes it leaves room for.
+        if not auto and common["ctx_extra"] > probe_ctx and spilled_mb(eng.pid(port)) - shared_probe < SPILL_MB:
+            # (the context asked for, larger than the probe's: slower passes with no memory spilled are its cost)
+            say(f"slower than the probe with no memory spilled: the {common['ctx_extra'] // 1024}k of conversation context asked for is read on every pass")
+            break
         if auto and attempt < 4 and common["ctx_extra"] > probe_ctx and spilled_mb(eng.pid(port)) - shared_probe < SPILL_MB:
             smaller = [c for c in contexts if probe_ctx <= c < common["ctx_extra"]]
             common["ctx_extra"] = max(smaller) if smaller else probe_ctx

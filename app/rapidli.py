@@ -729,11 +729,12 @@ def watch_load(ld, m):
             ld["phase"] = "setting up the lanes' memory"
 
 
-def load_model(m, fresh=False, why=None, opts="keep"):
+def load_model(m, fresh=False, why=None, opts="keep", lanes_try=None):
     """Runs in its own thread: stops the engine, fits and starts it on model m. why: shown while the engine stops.
     opts: the API's options for this load (POST /api/v1/models/load: "lanes" as a maximum, "context", "margin_mb",
     "vision", "drafting"), used instead of the settings and not saved in them; None = the settings; "keep" = the options
-    of the last load of this same model (a refit or a reload after a crash keeps them, a load the user asks for not)."""
+    of the last load of this same model (a refit or a reload after a crash keeps them, a load the user asks for not).
+    lanes_try: a quick refit with this many lanes (see fit.fit)."""
     if opts == "keep":
         opts = STATE.get("load_opts") if STATE.get("load_opts_model") == m.get("id") else None
     opts = dict(opts or {})
@@ -769,7 +770,7 @@ def load_model(m, fresh=False, why=None, opts="keep"):
                            mmproj=mmproj, margin=int(opts.get("margin_mb") or es.get("margin_mb") or 1200))
                 # the progress bar: the time this load is expected to take, adjusted when fit() has to do more
                 key, gb = fit.fit_key(m["path"], **how, lanes_max=lanes_max), m["bytes"] / 2**30
-                mode = "fixed" if lanes_fixed else "cached" if fit.reuses(key, fresh) else "fit"
+                mode = "fixed" if lanes_fixed else "cached" if fit.reuses(key, fresh) or (lanes_try and fit.reuses(key)) else "fit"
                 expected, measured = load_estimate(key, mode, gb)
                 t0 = time.time()
                 ld = {"t0": t0, "mode_t0": t0, "mode": mode, "expected": expected, "measured": measured, "phase": None, "weights": None}
@@ -797,7 +798,7 @@ def load_model(m, fresh=False, why=None, opts="keep"):
                 if mmproj:
                     say(f"loading {label(m)} with its vision projector")
                 res = fit.fit(m["path"], port=STATE["engine_port"], say=say, fresh=fresh, ctx_max=m.get("context") or 262144,
-                              lanes_fixed=lanes_fixed, lanes_max=lanes_max, note=note, **how)
+                              lanes_fixed=lanes_fixed, lanes_max=lanes_max, note=note, lanes_try=lanes_try, **how)
                 fn = Fan(STATE["engine_port"])
                 say("reading the layouts")
                 try:                              # at most 30 s per step: the model is usable without it
@@ -812,7 +813,8 @@ def load_model(m, fresh=False, why=None, opts="keep"):
                              message=f"{res['lanes']} lanes" + (", drafting by the MTP head" + (" and by copying" if res.get("spec_lookup") else "") if res.get("spec_mtp") else ", drafting by copying" if res.get("spec_lookup") else "") + (", sees images" if res.get("vision") else "")
                              + (f", experts in the PC's memory ({res['moe']['experts_gb']:.0f} GB; {(res['moe']['cache_mib'] + res['moe']['spec_mib']) / 1024:.1f} GB of them cached on the card)" if res.get("moe") else "")
                              + "".join(f" · {n} holds {mb / 1024:.1f} GB of the card" for n, mb in (res.get("others") or [])[:2]))
-                save_state({"model": m["id"]})
+                # (with the API's options of this load, if any: a restart loads the model as the program left it)
+                save_state({"model": m["id"], "load_opts": opts or None})
             except Exception as e:
                 # (the engine it started is stopped: one left running after a failed load held 24 GB of the PC's memory
                 # and the card, and the next load was short of both, 21 Nov)
@@ -841,6 +843,36 @@ FULL_MB = 400             # less free graphics memory than this: the card is ove
 ROOMY_MB = 2500           # this much free beyond the margin while idle: more lanes fit than were fitted
 PROBE_TIGHT_MB = 3000     # "tight": less free graphics memory than this (with more, nothing can have spilled)
 READING_SLOW = 6          # with prompts read between two looks, a pass this many times the fitted one is a spill (else 2.5)
+REFIT_NOTICE_S = 15       # a refit is shown as "pending" in the API's status this long before it starts
+
+
+def refit_lanes(f, free, keep, over=0):
+    """The lanes a quick refit starts with (fit `f` of the engine running now): those running less the ones whose
+    memory other programs took (the card `keep - free` MB short of the margin, and the `over` MB Windows moved to the
+    PC's memory), and one more; a tenth fewer when the card is not short (the engine slowed down all the same). None:
+    nothing to count with (a full refit)."""
+    per = float(f.get("per_lane_mb") or 0) * fit.LANE_EXTRA
+    lanes = int(f.get("lanes") or 0)
+    if per <= 0 or lanes <= 8 or f.get("moe"):
+        return None
+    short = keep - free + max(0, over)
+    cut = int(-(-short // per)) + 1 if short > 0 else max(1, lanes // 10)
+    return max(8, lanes - cut)
+
+
+def refit_notice(m, why, wait=None):
+    """Shows the coming refit in the API's status ("refit": "pending", with the seconds left) for `wait` seconds, so a
+    program can hold its background work before about 20 s without answers; then "running". -> False when the model
+    was loaded, unloaded or changed meanwhile (no refit)."""
+    wait = REFIT_NOTICE_S if wait is None else wait
+    STATE["refit"] = {"state": "pending", "at": time.time() + wait, "why": why}
+    while time.time() < STATE["refit"]["at"]:
+        if STATE["status"] != "ready" or STATE.get("model") is not m:
+            STATE["refit"] = None
+            return False
+        time.sleep(0.25)
+    STATE["refit"] = {**STATE["refit"], "state": "running"}
+    return True
 
 
 def spill_pace(d_passes, d_ms, was_all, free, reading):
@@ -927,6 +959,7 @@ def watchdog():
             # ... and so does Windows' count of the engine's memory that is in the PC's memory, when it has grown since the fit
             shared0 = (STATE.get("fit") or {}).get("shared_mb")
             over = 0
+            stalled = False
             if shared0 is not None and not busy and free < PROBE_TIGHT_MB and time.time() - last_busy > WATCH_S:
                 over = max(0, fit.spilled_mb(eng_pid()) - shared0)
             if over > fit.SPILL_MB:
@@ -940,6 +973,7 @@ def watchdog():
             # of a long article's reading, 22 Nov)
             elif busy and still >= 2 and ((free < 2 * FULL_MB and not (STATE.get("fit") or {}).get("moe")) or still >= 6):
                 why = f"the engine wrote nothing for {still * WATCH_S} s ({free} MB of the card free): fitting the lanes again"
+                stalled = True
             elif not busy and free < FULL_MB:
                 why = f"only {free} MB of the card is free (other programs took more of it): fitting the lanes again"
             elif room >= 2:
@@ -953,7 +987,21 @@ def watchdog():
                 continue
             print("watchdog:", why, flush=True)
             last_passes, still, room = None, 0, 0
-            load_model(STATE["model"], True, why)
+            m = STATE["model"]
+            if stalled:                           # (an answer stands still: no notice, a full refit)
+                load_model(m, True, why)
+                continue
+            # other programs took more of the card: said ahead in the status, then fewer lanes from the numbers of the
+            # fit, with the context and the options of the load kept (27 Nov: a 68 s reload with a probe, its 16k cut to 8k)
+            o = api_load(m) or {}
+            keep = fit.margin_with(int(o.get("margin_mb") or es.get("margin_mb") or 1200), fit.holders(eng_pid()))
+            lanes_try = refit_lanes(STATE.get("fit") or {}, free, keep, over)
+            if not refit_notice(m, why):
+                continue
+            try:
+                load_model(m, not lanes_try, why, lanes_try=lanes_try)
+            finally:
+                STATE["refit"] = None
         except Exception as e:
             print("watchdog:", str(e)[:200], flush=True)
 
@@ -1022,6 +1070,7 @@ def adopted_fit(m, st):
 
 
 def startup(choice=None, start=True):
+    opts0 = None                              # (the options of the last load made through the API, see below)
     model_list()
     st = engine_stats()
     # (a load asked for while the models were looked for - by the page or the API - is not undone: it had its model
@@ -1033,9 +1082,15 @@ def startup(choice=None, start=True):
         want = find_model(choice)
     else:
         try:
-            want = find_model(json.load(open(STATE_FILE, encoding="utf8")).get("model"))
+            saved = json.load(open(STATE_FILE, encoding="utf8"))
+            want = find_model(saved.get("model"))
         except Exception:
-            want = None
+            saved, want = {}, None
+        # the last load made through the API, with its options (lanes, context, margin, vision): a program finds the
+        # model as it left it after a restart (it started with the app's own settings, 8 lanes, and the program had to
+        # load it again, 27 Nov). A load chosen in the app saved none: its settings, as before.
+        if want and isinstance(saved.get("load_opts"), dict) and saved["load_opts"]:
+            opts0 = dict(saved["load_opts"])
         want = want or find_model(DEFAULT_MODEL) or (STATE["models"][0] if STATE["models"] else None)
     if st and want and os.path.normcase(str(st.get("model", ""))) == os.path.normcase(want["path"]) and not choice:
         # the engine already runs this model: adopt it
@@ -1045,11 +1100,15 @@ def startup(choice=None, start=True):
             fn.warm()
         except Exception:
             pass
+        if opts0:
+            STATE.update(load_opts=opts0, load_opts_model=want["id"])
         STATE.update(model=want, fan=fn, status="ready", fit=adopted_fit(want, st),
                      message=f"{st.get('lanes')} lanes" + (f", MTP drafting {st.get('spec')}" if st.get("spec") else "") + (", sees images" if st.get("vision") else ""))
         return
     if want and start and settings.load()["engine"].get("autoload", True):
-        threading.Thread(target=load_model, args=(want,), daemon=True).start()
+        if opts0:
+            print(time.strftime("%H:%M:%S"), "startup: loading", want["id"], "with the options of the last load from the API", opts0, flush=True)
+        threading.Thread(target=load_model, args=(want, False, None, opts0), daemon=True).start()
     elif want:
         STATE.update(model=None, status="idle", message="no model loaded: choose one")
     elif not want:
@@ -2668,7 +2727,10 @@ class Handler(BaseHTTPRequestHandler):
         with plainmod.CONTEXTS.lock:
             ctxs = list(plainmod.CONTEXTS.items.values())
         cap = int(cfg.get("contexts_max") or 0) or (max(1, (slots or 8) - plainmod.RESERVED_SLOTS) if slots else None)
-        return {"status": STATE["status"], "message": STATE["message"], "model": m.get("id"), "label": label(m) if m else None,
+        rf = STATE.get("refit") or {}
+        return {"refit": rf.get("state"), "refit_in_s": round(max(0.0, rf["at"] - time.time()), 1) if rf.get("state") == "pending" else None,
+                "refit_why": rf.get("why"),
+                "status": STATE["status"], "message": STATE["message"], "model": m.get("id"), "label": label(m) if m else None,
                 "lanes": lanes, "think": think_levels(), "answers": GATE.state(), "together": cfg.get("together"),
                 "lanes_busy": busy, "lanes_free": (lanes - busy) if isinstance(lanes, int) and isinstance(busy, int) else None,
                 "queued": st.get("queued"),
@@ -2696,7 +2758,7 @@ class Handler(BaseHTTPRequestHandler):
             while True:
                 s = self.api_status_obj()
                 g = s["gpu"]
-                key = json.dumps([s["status"], s["message"], s["model"], s["lanes"], s["lanes_busy"], s["queued"], s["context"], s["context_places"],
+                key = json.dumps([s["status"], s["refit"], s["message"], s["model"], s["lanes"], s["lanes_busy"], s["queued"], s["context"], s["context_places"],
                                   s["plain"], (s["load"] or {}).get("fraction"), round((g.get("used_mb") or 0) / 256), s["answers"]], default=str)
                 if key != last:
                     self.sse_line(s)

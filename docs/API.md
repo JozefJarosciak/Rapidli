@@ -84,7 +84,11 @@ for this model, else Settings › Engine). `mtp`: it drafts tokens ahead with it
 `lanes`, `context`, `margin_mb`, `vision` and `drafting` are for this load only: the settings are not changed. A refit
 or a reload after an engine crash keeps them; a load chosen in the app uses the settings again. A fit with a lane
 maximum is kept apart from the model's own fit. The model already loaded with other options is loaded again.
-`GET /api/v1/status` shows them under `load_options`.
+`GET /api/v1/status` shows them under `load_options`. When Rapidli starts again, it loads the model of the last load
+with that load's options: a program finds the model as it left it (a load chosen in the app uses the settings).
+
+The `context` asked for is kept when the lanes are fitted again beside other programs: fewer lanes are started
+rather than less context, as long as the card has room for it at all (the status's `context.limit` says what runs).
 
 Loading fits as many lanes as the card has room for; the fit of a model is kept, so a model loads faster the second
 time. A big model can take minutes. Answers being written when another model is loaded are stopped.
@@ -365,7 +369,7 @@ once it has passed.
  "context_places": {"slots": 11, "used": 6, "free": 5},
  "vision": false, "vision_file": null, "can_see": true, "template": "inkling", "top_p": true, "plain_mode": true, "plain": {"running": 3, "max": 0},
  "gpu": {"name": "NVIDIA GeForce RTX 4090", "total_mb": 24564, "used_mb": 22900, "free_mb": 1664, "model_mb": 8500, "per_lane_mb": 61},
- "load": null, "load_options": {"lanes": 64}}
+ "load": null, "load_options": {"lanes": 64}, "refit": null, "refit_in_s": null, "refit_why": null}
 ```
 
 - `status`: `idle` (no model), `loading`, `ready`, or `error` (`message` says why).
@@ -381,6 +385,10 @@ once it has passed.
   requests and batches being written, and their limit (`0`: none of their own).
 - `gpu`: the card's memory as measured now, the model's share and a lane's share when it was fitted.
 - `load`: while a model loads, `{"seconds", "expected_s", "fraction", "phase", "message"}`.
+- `refit`: `"pending"` when the lanes are about to be fitted again because other programs took more of the card
+  (`refit_in_s`: seconds until it starts, 15 at first; `refit_why`: the reason), `"running"` while it runs (about 20 s
+  without answers: the fit's own numbers with fewer lanes, one start and its check), else `null`. Hold background work
+  while it is set. An answer that stands still is fitted again at once, with no notice.
 
 ### `GET /api/v1/status/events`
 

@@ -517,6 +517,12 @@ st, s = call("GET", "/api/v1/status")
 check("status: free lanes, context limit and use, free context places, vision, template, GPU memory, load progress",
       st == 200 and s["lanes_free"] == 16 and s["context"]["limit"] == 8192 and s["context"]["contexts"] == 1
       and s["context_places"]["slots"] == 20 and s["vision"] is True and s["template"] == "chatml" and "gpu" in s and "load" in s and s["top_p"] is True, s)
+R.STATE["refit"] = {"state": "pending", "at": time.time() + 10, "why": "other programs took more of the card"}
+st, s = call("GET", "/api/v1/status")
+R.STATE["refit"] = None
+check("status: a refit said ahead, with its seconds and why", st == 200 and s["refit"] == "pending" and 8 < s["refit_in_s"] <= 10 and s["refit_why"], s.get("refit"))
+st, s = call("GET", "/api/v1/status")
+check("... and none otherwise", s["refit"] is None and s["refit_in_s"] is None, s.get("refit"))
 c = http.client.HTTPConnection("127.0.0.1", APORT, timeout=10)
 c.request("GET", "/api/v1/status/events")
 r = c.getresponse()
@@ -611,5 +617,56 @@ check("... nor with 1.5 GB free while prompts are read", not sp(60, 60 * 96, 23,
 check("a spill while only writing, 1.5 GB free: reloaded", sp(60, 60 * 96, 23, 1500, False))
 check("... and a crawl while reading, 1.5 GB free", sp(60, 60 * 300, 23, 1500, True))
 check("... but never with 3 GB or more free", not sp(60, 60 * 300, 23, 3000, False))
+
+# A refit keeps the context asked for, counts its lanes from the fit's numbers, and is said ahead in the status
+ac = FIT.asked_ctx
+check("a probe cut 16k to 8k, 3.1 GB free beside it with a 3 GB margin: 16k kept", ac(16384, 8192, 0.0625, 3111, 3000) == 16384)
+check("... with 1.8 GB free: 8k (half the margin stays free)", ac(16384, 8192, 0.0625, 1800, 3000) == 8192)
+check("... 64k asked, 3 GB free: the largest size in between that fits, 32k", ac(65536, 8192, 0.0625, 3000, 1000) == 32768)
+check("... nothing cut: the probe's", ac(16384, 16384, 0.0625, 100, 3000) == 16384)
+rl = R.refit_lanes
+check("refit lanes: 14 lanes, 3.4 GB short of the margin and 350 MB moved to the PC: 8", rl({"per_lane_mb": 64.6, "lanes": 14}, 1500, 4879, 350) == 8)
+check("... 40 lanes, 1 GB short: 26", rl({"per_lane_mb": 64.6, "lanes": 40}, 2000, 3000) == 26)
+check("... not short (slowed down all the same): a tenth fewer", rl({"per_lane_mb": 64.6, "lanes": 40}, 5000, 3000) == 36)
+check("... 8 lanes, or no numbers, or experts in the PC's memory: a full refit", rl({"per_lane_mb": 64.6, "lanes": 8}, 0, 3000) is None
+      and rl({"lanes": 40}, 0, 3000) is None and rl({"per_lane_mb": 64.6, "lanes": 40, "moe": {"x": 1}}, 0, 3000) is None)
+_old = {k: R.STATE.get(k) for k in ("model", "status", "refit")}
+_m = {"id": "t:refit"}
+try:
+    R.STATE.update(model=_m, status="ready")
+    t0 = time.time()
+    ok = R.refit_notice(_m, "why", wait=0.4)
+    check("refit notice: pending for its seconds, then running", ok and time.time() - t0 >= 0.4 and R.STATE["refit"]["state"] == "running", R.STATE.get("refit"))
+    threading.Timer(0.15, lambda: R.STATE.update(status="loading")).start()
+    ok = R.refit_notice(_m, "why", wait=2)
+    check("... none when the model is loaded meanwhile", not ok and R.STATE["refit"] is None)
+finally:
+    R.STATE.update(**_old)
+# a restart loads the model with the options of the last load made through the API
+import tempfile as _tf   # noqa: E402
+_td = _tf.mkdtemp()
+_keep = (R.STATE_FILE, R.model_list, R.engine_stats, R.load_model, R.settings.load, R.STATE["models"], R.STATE["status"])
+_loads = []
+try:
+    R.STATE_FILE = os.path.join(_td, "state.json")
+    R.model_list = lambda *a, **kw: None
+    R.engine_stats = lambda *a, **kw: None
+    R.load_model = lambda *a, **kw: _loads.append(a)
+    R.settings.load = lambda: {"engine": {}}
+    R.STATE["models"] = [{"id": "t:last", "path": os.path.join(_td, "last.gguf"), "label": "last"}]
+    R.save_state({"model": "t:last", "load_opts": {"lanes": 16, "context": 16384, "margin_mb": 3000, "vision": True}})
+    R.STATE["status"] = "starting"
+    R.startup()
+    time.sleep(0.2)
+    check("startup: the last API load's model and options", _loads and _loads[-1][0]["id"] == "t:last"
+          and _loads[-1][3] == {"lanes": 16, "context": 16384, "margin_mb": 3000, "vision": True}, _loads)
+    R.save_state({"model": "t:last", "load_opts": None})
+    R.STATE["status"] = "starting"
+    _loads.clear()
+    R.startup()
+    time.sleep(0.2)
+    check("... a load chosen in the app saved none: the settings", _loads and _loads[-1][3] is None, _loads)
+finally:
+    R.STATE_FILE, R.model_list, R.engine_stats, R.load_model, R.settings.load, R.STATE["models"], R.STATE["status"] = _keep
 print("ALL PASS" if not FAILED else f"{len(FAILED)} FAILED: " + "; ".join(FAILED))
 sys.exit(1 if FAILED else 0)
