@@ -64,7 +64,8 @@ def start(repo, file, folder, token="", connections=6):
     bad = not_read(file) or (", ".join(unreadable(repo, file, token)) if "mmproj" not in file.lower() else "")
     if bad:
         raise ValueError(f"{os.path.basename(file)} is stored as {bad}, which Rapidli's engine cannot read: it is not downloaded. "
-                         "Choose another file of the model (Q2_0, Q4_K_M, ...).")
+                         + ("PTQ1_0 needs the engine of Rapidli 0.9.3 or newer (engine/bin from the latest release). " if "PTQ1_0" in bad else "")
+                         + "Choose another file of the model (Q2_0, Q4_K_M, ...).")
     path = os.path.join(folder, repo.replace("/", "--"), *parts)
     with _lock:
         for j in _jobs.values():
@@ -146,16 +147,23 @@ NOT_CHAT_TASK = {"text-to-image", "image-to-image", "text-to-video", "image-to-v
 QUANT = r"(?i)[-._]((?:i\d-)?(?:pt?q\d_\d|q\d+(?:_[a-z0-9]+)*|bf16|f16|f32|fp16|iq\d+(?:_[a-z0-9]+)*|tq\d(?:_\d)?))(?=[-._]|$)"
 
 
-# Quantizations Rapidli's engine cannot read, by the name of a file: PrismML's PQ2_0 and PQ1_0 need their own llama.cpp
-# (their PTQ1_0 is read since 28 Nov). Such files are not listed, and a download is refused when the file's table of
+# Quantizations Rapidli's engine cannot read, by the name of a file: PrismML's PQ2_0 and PQ1_0 need their own llama.cpp,
+# and their PTQ1_0 an engine of 0.9.3 on. Such files are not listed, and a download is refused when the file's table of
 # tensors holds a weight type the engine does not read (unreadable()).
 NOT_READ = re.compile(r"(?i)^pq\d_\d$")
 
 
 def not_read(file):
-    """The quantization in a file's name when the engine cannot read it ("PTQ1_0"), else ""."""
+    """The quantization in a file's name when the engine cannot read it ("PQ2_0"), else ""."""
     q = re.search(QUANT, os.path.basename(str(file))[:-5])
-    return q.group(1).upper() if q and NOT_READ.match(q.group(1)) else ""
+    if not q:
+        return ""
+    if NOT_READ.match(q.group(1)):
+        return q.group(1).upper()
+    if q.group(1).upper() == "PTQ1_0":
+        import models
+        return "" if models.PTQ1_0 in models.engine_types() else "PTQ1_0"
+    return ""
 
 
 def _get(url, token="", timeout=20):
@@ -314,23 +322,27 @@ ABILITIES = os.path.join(os.path.dirname(SPLITS), "hf-abilities.json")
 def unreadable(repo, file, token=""):
     """The weight types in a GGUF file on Hugging Face that the engine does not read, by name ("PTQ1_0", "type 150"), from
     its table of tensors (ranged reads of its start, a few MB); [] when it reads them all or that cannot be told (the
-    engine says why at the load then). Kept in data/hf-abilities.json."""
+    engine says why at the load then). The types beyond llama.cpp's own are kept in data/hf-abilities.json, and compared
+    with what the installed engine reads at each call (an engine of 0.9.3 on also reads PTQ1_0)."""
     import models
-    key = f"types|{repo}|{file}"
+
+    def names(types):
+        return [models.TYPE_NAMES.get(t, f"type {t}") for t in sorted(set(types) - models.engine_types())]
+    key = f"wtypes|{repo}|{file}"
     with _splits_lock:
         try:
             kept = json.load(open(ABILITIES, encoding="utf8"))
         except Exception:
             kept = {}
     if key in kept:
-        return kept[key]
+        return names(kept[key])
     seen = set()
     try:
         url = HUB + "/" + urllib.parse.quote(repo, safe="/") + "/resolve/main/" + urllib.parse.quote(file)
         models.tensor_split(_Ranged(url, token), 0, None, seen)
     except Exception:
         return []
-    out = [models.TYPE_NAMES.get(t, f"type {t}") for t in sorted(seen - models.ENGINE_TYPES)]
+    out = sorted(seen - models.BASE_TYPES)
     with _splits_lock:
         try:
             kept = json.load(open(ABILITIES, encoding="utf8"))
@@ -339,7 +351,7 @@ def unreadable(repo, file, token=""):
         kept[key] = out
         os.makedirs(os.path.dirname(ABILITIES), exist_ok=True)
         json.dump(kept, open(ABILITIES, "w", encoding="utf8"), indent=1)
-    return out
+    return names(out)
 
 
 def abilities(repo, file, token=""):

@@ -168,10 +168,42 @@ def header(path, want_template=True):
 
 # The weight types (ggml_type) Rapidli's engine reads. A file with another one is refused before the engine starts, with
 # the reason ("the engine stopped while starting" said nothing). PrismML's PTQ1_0 (type 143, ternary at 1.75 bits: the
-# same Ternary-Bonsai-2.5 weights as Q2_0 in 1.7 GB less) is read since 28 Nov; their PQ2_0 (142) still needs their own
-# llama.cpp.
-ENGINE_TYPES = set(range(67)) | {143}
+# same Ternary-Bonsai-2.5 weights as Q2_0 in 1.5 GB less) is read by the engine of 0.9.3 on, not by an older one (its
+# ggml stopped at type 66): engine_types() looks which engine is installed. Their PQ2_0 (142) needs their own llama.cpp.
+BASE_TYPES = set(range(67))
 TYPE_NAMES = {142: "PQ2_0", 143: "PTQ1_0"}
+PTQ1_0 = 143
+_reads = {}
+
+
+def _ggml_base():
+    """The installed engine's ggml-base library (where the weight types are defined), or None."""
+    d = os.environ.get("RAPIDLI_ENGINE_DIR") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "engine", "bin")
+    for f in ["ggml-base.dll", "libggml-base.so"] + sorted(x for x in (os.listdir(d) if os.path.isdir(d) else []) if x.startswith("libggml-base.so.")):
+        if os.path.isfile(os.path.join(d, f)):
+            return os.path.join(d, f)
+    return None
+
+
+def engine_types():
+    """The weight types the installed engine reads: PTQ1_0 too when its ggml-base holds that type (its name is in it).
+    Looked at again when the library changes (an engine put in while Rapidli runs)."""
+    p = _ggml_base()
+    try:
+        key = (p, os.path.getmtime(p), os.path.getsize(p)) if p else None
+    except OSError:
+        key = None
+    if key not in _reads:
+        has = False
+        if key:
+            try:
+                with open(p, "rb") as f:
+                    has = b"ptq1_0" in f.read()
+            except OSError:
+                pass
+        _reads.clear()
+        _reads[key] = has
+    return BASE_TYPES | ({PTQ1_0} if _reads[key] else set())
 
 
 EXPERTS_RE = re.compile(r"\.ffn_(up|down|gate|gate_up)_(ch|)exps")     # the routed experts (as the engine's --experts-ram)
@@ -293,7 +325,7 @@ def foreign_types(path):
                 tensor_split(f, os.path.getsize(p), None, seen)
     except (OSError, ValueError, EOFError, struct.error):
         return []
-    return sorted(seen - ENGINE_TYPES)
+    return sorted(seen - engine_types())
 
 
 def describe(path):

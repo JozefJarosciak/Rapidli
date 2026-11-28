@@ -1,10 +1,10 @@
 """Speaking instead of typing: the page records the microphone, cuts the recording at the speaker's pauses and sends
 each piece here (16 kHz mono, 16-bit PCM); this turns it into text.
 
-The recognizer is the one LISTENERAI transcribes with: NVIDIA's Parakeet TDT 0.6B v3 (25 European languages, with
-punctuation and capitals) through onnx-asr. It runs on the processor (int8), so it takes none of the graphics card:
-6 s of speech in 0.23 s on an i9-14900KF (28 Nov). The model (0.67 GB) comes from Hugging Face the first time, into the
-same cache LISTENERAI fills, so on a PC with both it is already there.
+The recognizer is NVIDIA's Parakeet TDT 0.6B v3 (25 European languages, with punctuation and capitals) through
+onnx-asr. It runs on the processor (int8), so it takes none of the graphics card: 6 s of speech in 0.23 s on an
+i9-14900KF (28 Nov). The model (0.67 GB) comes from Hugging Face the first time, into its usual cache, so on a PC where
+another program already uses it, it is already there.
 
 Without onnx-asr and onnxruntime (pip install onnx-asr onnxruntime) speech input is off and says so."""
 import re

@@ -41,8 +41,9 @@ files in `.orig`, patches a fresh copy of them at every run and copies over only
 run again after a change to a patch without compiling everything once more.
 
 A source tree an older version of the script downloaded (`engine/llama-src`, for b12347) is refused with a message:
-remove it and run the script again. The script has not yet been run on b12631; the patches it applies are the ones
-the Windows build above used.
+remove it and run the script again. The patches it applies are the ones the Windows build below uses; the `engine/cuda`
+ones go over the whole of `ggml` (PTQ1_0 changes ggml-base and ggml-cpu too), and a tree from the script of 0.9.2,
+which kept only `ggml-cuda` in `.orig`, is taken on as it is.
 
 Run on 19 Nov 2026 (b12347) under Ubuntu 22.04 in WSL 2 with g++ 11.4, CMake 3.22 and CUDA 12.6 on an RTX 4090: the engine
 built, `start.sh` loaded Ternary-Bonsai-2-27B Q2_0 in 24 s and fitted its lanes, and `tests/lane_speed.py` measured
@@ -87,22 +88,27 @@ folder): BUILD OK, a `llama.dll` of 3,316,736 bytes that exports `llama_fq_fork`
 give the same code byte for byte, so a change to a patch can be checked by comparing the libraries. On b12631 (23 Nov
 2026): a `llama.dll` of 3,419,648 bytes, built in about 2 minutes.
 
-`ggml.dll`, `ggml-base.dll`, the `ggml-cpu-*.dll` variants and `mtmd.dll` in `engine\bin` are the fork's own build.
-`ggml-cuda.dll` is not: it is built from the fork's source with the patches in `engine/cuda` (the patches change the
-source tree, so keep a copy of `ggml\src\ggml-cuda` to run them again on):
+`mtmd.dll` in `engine\bin` is the fork's own build. `ggml-cuda.dll` is built from the fork's source with the patches in
+`engine/cuda`, and since 0.9.3 so are `ggml.dll`, `ggml-base.dll` and the `ggml-cpu-*.dll` variants:
+`patch_zzptq1.py` adds PrismML's PTQ1_0 weight type to ggml-base and ggml-cpu as well as to the CUDA backend. The
+patches change the source tree, so keep a copy of its `ggml` folder to run them again on:
 
 ```
 set LLAMA_SRC=C:\src\llama-src
 for %p in (engine\cuda\patch_*.py) do py -X utf8 %p     every patch once, in name order, on the fresh source
 engine\cuda\build_cuda.bat configure  CUDA_ARCH chooses the cards to build for (default 75;86;89;120: RTX 20 to RTX 50)
+cmake --build engine\cuda\out --target ggml ggml-base ggml-cpu-x64 ggml-cpu-sse42 ggml-cpu-sandybridge ggml-cpu-haswell ggml-cpu-skylakex ggml-cpu-icelake ggml-cpu-alderlake ggml-cpu-cannonlake ggml-cpu-cascadelake
 ```
 
-`build_cuda.bat` finds CMake on the PATH or in Visual Studio (its "C++ CMake tools"), and needs Ninja on the PATH. With
-CUDA 13.0 for 75;86;89;120 it took about 5 minutes on 24 threads for b12347 and 27 minutes for b12631 (more kernels,
-among them NVFP4's).
+`build_cuda.bat` finds CMake on the PATH or in Visual Studio (its "C++ CMake tools"), and needs Ninja on the PATH
+(the `cmake --build` line needs the same: run it in the console `vcvars64.bat` set up). With CUDA 13.0 for 75;86;89;120
+it took about 5 minutes on 24 threads for b12347 and 27 minutes for b12631 (more kernels, among them NVFP4's).
 
-Then copy `ggml-cuda.dll` from `engine\cuda\out\bin`, and `ggml.dll`, `ggml-base.dll`, the `ggml-cpu-*.dll` files
-and `mtmd.dll` from `%LLAMA_DIR%\build\bin\Release`, into `engine\bin`.
+`llama.dll` must then be linked against these ggml libraries rather than the fork's: build it with
+`set GGML_BIN=%CD%\engine\cuda\out\bin` before `rebuild.sh` (`build.bat` reads their exports from there). Copy
+`ggml-cuda.dll`, `ggml.dll`, `ggml-base.dll` and the `ggml-cpu-*.dll` files from `engine\cuda\out\bin`, `llama.dll`
+from `engine\llama\bin`, and `mtmd.dll` from `%LLAMA_DIR%\build\bin\Release` into `engine\bin`. Do not mix them with
+the libraries of 0.9.2 or of the fork: the two disagree on `GGML_TYPE_COUNT` (144 against 67).
 
 The CUDA libraries (cuBLAS) are not copied into `engine\bin` by the build: the engine then finds them through
 `CUDA_PATH`, which the CUDA installer sets. A release adds them (see [A release](#a-release)).
@@ -127,6 +133,7 @@ The CUDA libraries (cuBLAS) are not copied into `engine\bin` by the build: the e
 | `patch_zzzzgqa.py` | Inkling 2, one token per lane over the kv_rows lists: the 3 query heads that share a K/V head are the 3 queries of one attention, so each K/V head's cells (the shared prompt among them) are read once for the three. 83 lanes: 1,259 -> 1,331 tok/s with a short shared prompt, 783 -> 1,006 with a 2,400-token one (`LLAMA_REL_ROWS_NOGROUP=1`: as before) |
 | `patch_ztopp.py` | `llama_fq_set_sampling_p`: a lane's sampling with top-p, put into the fourth number of the row's sampling parameters (0 = none); `llama_fq_set_sampling` sets it off. rapidli-engine looks the function up when it starts, so it also runs on a `llama.dll` without it (then top_p is accepted and not applied; `/stats` says `"top_p": false`). Needs `engine/cuda/patch_ztopp.py` |
 | `patch_zzzrows.py` | Inkling 2: the lanes' attention over each sequence's own cells (kv_rows) with the relative-position bias in a per-head mask, instead of a bias over the whole shared cache; a prompt read whose cells are out of order takes the same path. 62 lanes of Inkling-2-Mini Q2_K_XL: 231 -> 888 tok/s (`LLAMA_REL_ROWS_DISABLE=1`: as before; needs `engine/cuda/patch_zrowsmask.py`) |
+| `patch_zzzzzptq1.py` | PrismML's PTQ1_0 weight type (ternary, groups of 128, type 143) in our copies of `ggml.h` and `llama.h` and in the model loader (its file type and name). Needs `engine/cuda/patch_zzptq1.py` |
 
 | Patch (`engine/cuda`) | What it does |
 |---|---|
@@ -147,6 +154,7 @@ The CUDA libraries (cuBLAS) are not copied into `engine\bin` by the build: the e
 | `patch_zconcat.py` | a concat of non-contiguous tensors with a first dimension under 64 runs one thread per element (the same bytes): Inkling 2's block states and short-convolution histories, 124 lanes 1,196 -> 1,497 tok/s |
 | `patch_zmmvf32.py` | an F32 matrix on up to 8 columns uses the matrix-vector kernel (MMVF) instead of the tiled `mul_mat_f` above 3 columns, on NVIDIA GPUs with tensor cores: Inkling 2's f32 router and loop controls, 4 lanes 18.3 -> 16.5 ms a pass, 8 lanes 22.1 -> 20.8 ms (`GGML_CUDA_MMVF_F32_MAX=3`: stock) |
 | `patch_ztopp.py` | top-p in the fused sampling kernel: for a row that asks for it, the logit threshold that keeps `top_p` of the probability mass (before the temperature, after min-p) is found by 24 halvings of [max - 40, max], each a block sum over the row; the draw is the same Gumbel-max over the tokens at or above it. Rows without top-p (every row of an older `llama.dll`) sample exactly as before |
+| `patch_zzptq1.py` | PrismML's PTQ1_0 (type 143, 1.75 bits a weight: 128 trits and one fp16 scale in 28 bytes), ported from PrismML's llama.cpp: ggml-base (type traits, row checks), ggml-cpu (dot product with Q8_0, generic and AVX2 / AVX-512 VNNI), ggml-cuda (`ptq1/`: the vector kernel for 1-8 tokens, the tile loader for prompts, get_rows, dequantize). Ternary-Bonsai-2.5-27B's PTQ1_0 file: 1.5 GB less of the card than its Q2_0, the same weights, a pass about 4% slower. Needs `build_cuda.bat configure` (a new template instance) |
 | `patch_zmmvfsplit.py` | experiment, off unless `GGML_CUDA_MMVF_F32_SPLIT=1`: an F32 matrix on 9-16 columns runs MMVF on two slices of 8. Inkling 2 Q2_K_XL, 16 lanes: 28.9 -> 28.1 ms a pass; 24 lanes unaffected; not yet measured on other models |
 
 (`engine/cuda/wip_zrowsdist.py` and `engine/llama/wip_zzzrowsdist.py` are an experiment, not applied: the Inkling

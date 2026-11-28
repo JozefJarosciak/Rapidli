@@ -552,6 +552,8 @@ def cannot_load(m):
            and not x.get("foreign") and x.get("chat")]
     return (f"{label(m)} is stored as {kinds}, a weight type Rapidli's engine cannot read yet"
             + (" (it needs PrismML's own llama.cpp)" if any(t in (142, 144, 145) for t in bad) else "")
+            + (" (PTQ1_0 needs the engine of Rapidli 0.9.3 or newer: engine/bin from the latest release)"
+               if models.PTQ1_0 in bad else "")
             + (f". This model's {alt[0]} loads." if alt else "."))
 
 

@@ -48,6 +48,13 @@ if [ ! -d "$SRC/.orig" ]; then
   cp -r "$SRC/src" "$SRC/.orig/src"
   cp -r "$SRC/ggml/src/ggml-cuda" "$SRC/.orig/ggml-cuda"
 fi
+# the whole of ggml as well (PTQ1_0 is patched into ggml-base and ggml-cpu too); a tree from an older version of this
+# script kept only ggml-cuda, the rest of its ggml is still untouched
+if [ ! -d "$SRC/.orig/ggml" ]; then
+  cp -r "$SRC/ggml" "$SRC/.orig/ggml.tmp"
+  rm -rf "$SRC/.orig/ggml.tmp/src/ggml-cuda" && cp -r "$SRC/.orig/ggml-cuda" "$SRC/.orig/ggml.tmp/src/ggml-cuda"
+  mv "$SRC/.orig/ggml.tmp" "$SRC/.orig/ggml"
+fi
 sync_changed() {       # sync_changed FROM TO: the files of FROM that differ from those in TO
   "$PY" - "$1" "$2" <<'EOF'
 import filecmp, os, shutil, sys
@@ -68,11 +75,12 @@ EOF
 rm -rf "$HERE/llama/src" && cp -r "$SRC/.orig/src" "$HERE/llama/src"
 for p in "$HERE"/llama/patch_*.py; do "$PY" -X utf8 "$p"; done
 sync_changed "$HERE/llama/src" "$SRC/src"
-# ... and over the CUDA backend
+sync_changed "$HERE/llama/include" "$SRC/include"          # llama.h with the patches' additions (as on Windows)
+# ... and over ggml (the CUDA backend, and ggml-base / ggml-cpu for PTQ1_0)
 STAGE="$SRC/.stage"
-rm -rf "$STAGE" && mkdir -p "$STAGE/ggml/src" && cp -r "$SRC/.orig/ggml-cuda" "$STAGE/ggml/src/ggml-cuda"
+rm -rf "$STAGE" && mkdir -p "$STAGE" && cp -r "$SRC/.orig/ggml" "$STAGE/ggml"
 for p in "$HERE"/cuda/patch_*.py; do LLAMA_SRC="$STAGE" "$PY" -X utf8 "$p"; done
-sync_changed "$STAGE/ggml/src/ggml-cuda" "$SRC/ggml/src/ggml-cuda"
+sync_changed "$STAGE/ggml" "$SRC/ggml"
 
 # 2. llama.cpp with CUDA and the vision library (mtmd), as shared libraries; nothing else of it is built
 ARCH=()

@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.9.3: speak instead of typing, PTQ1_0, the picture reader on the processor (28 Nov 2026)
+
+- **Speak instead of typing**: a microphone button in the message box. The recording is cut at your pauses and each
+  piece is recognized on this PC by NVIDIA's Parakeet TDT 0.6B v3 (25 European languages, with punctuation and capitals)
+  on the processor, so the graphics card stays for the model; the words appear while you speak. 6 s of speech take about
+  0.25 s (i9-14900KF). While it records, a red strip shows the time and a level meter, and the box and the button glow
+  red. When you stop, the pieces are read again together, so a sentence cut by a pause gets its punctuation, and a
+  sentence that opens like a question ("Can you…", "What is…", "Prečo…") ends in a question mark. Enter stops and
+  sends, Esc stops. Needs `onnx-asr` and `onnxruntime` (now in `requirements.txt`); the speech model (0.67 GB) is
+  downloaded at the first use, and let go after 20 minutes unused.
+- **PrismML's PTQ1_0** (ternary weights at 1.75 bits, type 143) is read by the engine, on the processor and the card:
+  Ternary-Bonsai-2.5-27B's PTQ1_0 file takes 1.5 GB less of the card than its Q2_0 for the same weights (16 lanes where
+  Q2_0 fitted 14 beside other programs), a pass about 4% slower. It needs this release's engine: with an older one,
+  PTQ1_0 files are left out of Get models and refused at a load with a note saying so. PrismML's PQ2_0 is still refused.
+- **The picture reader on the processor**: `"vision_cpu": true` in `POST /api/v1/models/load` runs the vision projector
+  on the processor, so it takes none of the card (Ternary-Bonsai-2.5's: 0.9 GB more for lanes or context). A picture
+  then takes about 15 s instead of 0.5, and the lanes go on writing meanwhile; the engine reports it in its stats.
+- **Beside other programs on the card**:
+  - A refit takes about 20 s instead of 70: fewer lanes from the fit's own numbers, in one start. The API's status says
+    it ahead (`refit: "pending"`, `refit_in_s`, `refit_why`), so a program can hold its background work, and the context
+    a program asked for is kept (fewer lanes rather than less context).
+  - When Rapidli starts again, it loads the model of the last API load with that load's options.
+  - The watchdog takes slow passes for spilled memory only with under 3 GB of the card free, and while prompts are read
+    only when far slower: several long prompts read at once no longer reload the model.
+  - A fit made on a full card no longer holds every later load to its lanes.
+  - The context menu counts its sizes from the room on the card when a program's lane maximum held the lanes down, ticks
+    the size a program's load asked for, and names such a load with its lanes and context.
+  - A card filled beyond its size no longer reads as -17 trillion MB free.
+- **Models the engine cannot read** are refused with the reason before the engine stops (the model in use keeps
+  running), Get models leaves out files the engine cannot read with a note, and a download whose tensors hold such a
+  weight type is refused.
+- The message box bar is never wider than the box: the model's name shortens first, and in a narrower box the choices
+  keep their icons (their words in the tooltips).
+- The engine downloads are rebuilt with all of this (Windows RTX 20-50, Linux RTX 20-40, CUDA libraries included as
+  before). They hold Rapidli's own build of `ggml`, `ggml-base` and the `ggml-cpu` variants now (PTQ1_0 changes them),
+  so replace the whole `engine/bin`.
+
 ## 0.9.2: the version 5 engine in the downloads (26 Nov 2026)
 
 - The engine downloads are the version 5 engine (`rapidli-engine`, `llama` and `ggml-cuda` rebuilt; the rest as in

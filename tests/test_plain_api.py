@@ -558,14 +558,41 @@ def tiny_gguf(path, types):
     open(path, "wb").write(out + b"\0" * (64 * len(types) + 64))
 
 
+def fake_engine(d, ptq1):
+    """An engine folder whose ggml-base library holds PTQ1_0 (the engine of 0.9.3 on) or not (an older one)."""
+    os.makedirs(d, exist_ok=True)
+    for f in ("ggml-base.dll", "libggml-base.so"):
+        p = os.path.join(d, f)
+        if os.path.exists(p):
+            os.remove(p)
+    open(os.path.join(d, "ggml-base.dll" if os.name == "nt" else "libggml-base.so"), "wb").write(
+        b"MZ\0\0q2_0\0" + (b"ptq1_0\0" if ptq1 else b"") + b"\0" * 64)
+    os.environ["RAPIDLI_ENGINE_DIR"] = d
+
+
+import downloads as DL   # noqa: E402
+DL_not_read = DL.not_read
+keep_engine_dir = os.environ.get("RAPIDLI_ENGINE_DIR")
 with tempfile.TemporaryDirectory() as td:
     good, odd, ptq = os.path.join(td, "M-Q2_0.gguf"), os.path.join(td, "M-PQ2_0.gguf"), os.path.join(td, "M-PTQ1_0.gguf")
     tiny_gguf(good, [1, 41])
     tiny_gguf(odd, [1, 142])
     tiny_gguf(ptq, [1, 143])
+    fake_engine(os.path.join(td, "new"), True)
     check("a model's weight types are read: none foreign", MD.foreign_types(good) == [])
     check("... PQ2_0's type 142 is", MD.foreign_types(odd) == [142], MD.foreign_types(odd))
-    check("... PTQ1_0's type 143 is read now", MD.foreign_types(ptq) == [], MD.foreign_types(ptq))
+    check("... PTQ1_0's type 143 is read by an engine that has it", MD.foreign_types(ptq) == [], MD.foreign_types(ptq))
+    fake_engine(os.path.join(td, "old"), False)
+    check("... and not by an older engine (0.9.2's)", MD.foreign_types(ptq) == [143], MD.foreign_types(ptq))
+    why = R.cannot_load({"id": "r:M-PTQ1_0", "file": "M-PTQ1_0.gguf", "repo": "r", "path": ptq, "foreign": [143], "chat": True})
+    check("... which says to get the newer engine", why and "0.9.3" in why, why)
+    check("... its PTQ1_0 files are left out of Get models", DL_not_read("Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf") == "PTQ1_0")
+    fake_engine(os.path.join(td, "none"), False)
+    os.remove(os.path.join(td, "none", "ggml-base.dll" if os.name == "nt" else "libggml-base.so"))
+    check("... no engine installed: PTQ1_0 is not offered either", MD.PTQ1_0 not in MD.engine_types())
+    fake_engine(os.path.join(td, "new"), True)
+    check("... an engine put in while Rapidli runs is seen", MD.PTQ1_0 in MD.engine_types()
+          and DL_not_read("Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf") == "")
     keep_models, keep_state = R.STATE["models"], {k: R.STATE.get(k) for k in ("status", "model", "message", "load")}
     mo = {"id": "r:M-PQ2_0", "file": "M-PQ2_0.gguf", "repo": "r", "path": odd, "foreign": [142], "chat": True, "bytes": 1}
     mg = {"id": "r:M-Q2_0", "file": "M-Q2_0.gguf", "repo": "r", "path": good, "foreign": [], "chat": True, "bytes": 1}
@@ -588,12 +615,22 @@ with tempfile.TemporaryDirectory() as td:
     finally:
         R.STATE["models"] = keep_models
         R.STATE.update(keep_state)
-# Get models: files the engine cannot read are not listed, and their download is refused
-import downloads as DL   # noqa: E402
-
-check("PrismML's PQ2_0 and PQ1_0 are known by their names", DL.not_read("Ternary-Bonsai-2.5-27B-PQ2_0.gguf") == "PQ2_0"
-      and DL.not_read("M-PQ1_0.gguf") == "PQ1_0")
-check("... the usual quantizations and PTQ1_0 are not", not any(DL.not_read(f"M-{q}.gguf") for q in ("Q2_0", "Q4_K_M", "IQ2_XXS", "Q8_0", "BF16", "TQ1_0", "UD-Q4_K_XL", "PTQ1_0-mtp")))
+    # Get models: files the engine cannot read are not listed, and their download is refused
+    check("PrismML's PQ2_0 and PQ1_0 are known by their names", DL_not_read("Ternary-Bonsai-2.5-27B-PQ2_0.gguf") == "PQ2_0"
+          and DL_not_read("M-PQ1_0.gguf") == "PQ1_0")
+    check("... the usual quantizations and PTQ1_0 (with the newer engine) are not",
+          not any(DL_not_read(f"M-{q}.gguf") for q in ("Q2_0", "Q4_K_M", "IQ2_XXS", "Q8_0", "BF16", "TQ1_0", "UD-Q4_K_XL", "PTQ1_0-mtp")))
+    fake_engine(os.path.join(td, "old"), False)
+    try:
+        DL.start("o/r", "M-PTQ1_0-mtp.gguf", tempfile.gettempdir())
+        refused = ""
+    except ValueError as e:
+        refused = str(e)
+    check("... a PTQ1_0 download with an older engine is refused, saying which engine reads it", "0.9.3" in refused, refused)
+if keep_engine_dir is None:
+    os.environ.pop("RAPIDLI_ENGINE_DIR", None)
+else:
+    os.environ["RAPIDLI_ENGINE_DIR"] = keep_engine_dir
 keep_unread = DL.unreadable
 DL.unreadable = lambda repo, file, token="": ["type 150"] if "odd" in file else []
 try:

@@ -9,7 +9,9 @@ Rapidli's own code is under the MIT licence (see `LICENSE`). It builds on the wo
 | llama.cpp, in Unsloth's fork (`unslothai/llama.cpp`, release `b12631-mix-acc0843`, commit `59f6620`): headers, and the `src/` copy that `engine/llama/rebuild.sh` patches | `engine/llama/include`, `engine/llama/ggml/include`, `engine/llama/gen`, `engine/llama/src` (generated, not committed) | MIT, Copyright (c) 2023-2026 The ggml authors |
 
 The patches in `engine/llama/patch_*.py` and `engine/cuda/patch_*.py` are Rapidli's own (MIT) and apply to that
-source.
+source. The PTQ1_0 weight type in `engine/cuda/patch_zzptq1.py` and `engine/cuda/ptq1/` (its block layout, its
+quantize and dequantize code and its processor dot products) is ported from PrismML's llama.cpp
+(`PrismML-Eng/llama.cpp`), MIT, Copyright (c) 2023-2026 The ggml authors.
 
 ## Compiled into the engine, or loaded by it
 
