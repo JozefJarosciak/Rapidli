@@ -675,5 +675,21 @@ try:
     check("... a load chosen in the app saved none: the settings", _loads and _loads[-1][3] is None, _loads)
 finally:
     R.STATE_FILE, R.model_list, R.engine_stats, R.load_model, R.settings.load, R.STATE["models"], R.STATE["status"] = _keep
+
+# speech input (app/listen.py): pieces of 16 kHz 16-bit speech -> text; refused when odd or too long, nothing for a click
+import listen as L   # noqa: E402
+for bad, label in ((b"\0", "an odd number of bytes"), (b"\0\0" * (L.MAX_S * L.RATE + 1), f"more than {L.MAX_S} s")):
+    try:
+        L.transcribe(bad)
+        refused = False
+    except ValueError:
+        refused = True
+    check(f"speech input: a piece of {label} is refused", refused)
+check("... under a tenth of a second is nothing (no model needed)", L.transcribe(b"\0\0" * 800) == "")
+_keep_av = L.available
+L.available = lambda: "Speech input needs two Python packages"
+check("... without its packages it says so and does not load", L.status() == {"available": False, "state": "off",
+      "why": "Speech input needs two Python packages", "model": L.NAME} and L.warm()["available"] is False)
+L.available = _keep_av
 print("ALL PASS" if not FAILED else f"{len(FAILED)} FAILED: " + "; ".join(FAILED))
 sys.exit(1 if FAILED else 0)

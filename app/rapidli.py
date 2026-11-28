@@ -20,6 +20,7 @@ sys.path.insert(0, HERE)
 import base64, hashlib, hmac, random, secrets, urllib.parse
 import eng, fit, models, sizing, settings, search, system, downloads, codecheck, codelanes, smoke, pagelanes
 import kiwix, lint, plat, signal, searchlog, socket
+import listen
 import fan as fanmod
 import plain as plainmod
 import select
@@ -2528,6 +2529,24 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    def listen_post(self):
+        """A piece of speech from the page's microphone (the body: 16 kHz mono 16-bit PCM) -> {"text"}."""
+        try:
+            n = max(0, int(self.headers.get("Content-Length") or 0))
+        except ValueError:
+            n = 0
+        if n > listen.MAX_S * listen.RATE * 2:
+            return self.send_json({"error": f"a piece of speech may last {listen.MAX_S} s at most"}, 413)
+        pcm = self.rfile.read(n)
+        t = time.time()
+        try:
+            text = listen.transcribe(pcm)
+        except ValueError as e:
+            return self.send_json({"error": str(e)}, 400)
+        except Exception as e:
+            return self.send_json({"error": str(e)[:300]}, 503)
+        return self.send_json({"text": text, "seconds": round(len(pcm) / 2 / listen.RATE, 2), "took": round(time.time() - t, 3)})
+
     def body(self):
         try:
             n = max(0, int(self.headers.get("Content-Length") or 0))
@@ -3389,6 +3408,8 @@ class Handler(BaseHTTPRequestHandler):
                 if e:
                     out[x["file"]] = e
             self.send_json({"updates": out})
+        elif p == "/api/listen":           # speech input: whether it can run, and its recognizer's state
+            self.send_json(listen.status())
         elif p == "/api/kiwix":            # offline Wikipedia: the files, which are used, the downloads
             try:
                 self.send_json(kiwix_state())
@@ -3483,7 +3504,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_request("POST", p)
         if not self._own():
             return self.send_json({"error": "not allowed"}, 403)
+        if p == "/api/listen":
+            return self.listen_post()
         b = self.body()
+        if p == "/api/listen/warm":
+            return self.send_json(listen.warm())
         if p == "/api/model":
             m = find_model(b.get("id", ""))
             if not m:

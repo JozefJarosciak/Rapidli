@@ -440,6 +440,20 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .chip .lbl { overflow: hidden; text-overflow: ellipsis; }
 .chip.ic { padding: 6px 8px; }
 .chip .badge { width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font-size: 10.5px; font-weight: 700; display: grid; place-items: center; flex: none; }
+/* speech input: the microphone; while it listens it turns red, a ring breathes with the voice (--lvl, 0..1) and the
+   message box takes the same colour */
+.chip.mic { width: 36px; height: 36px; padding: 0; justify-content: center; border-radius: 50%; position: relative; margin-left: 6px; }
+.chip.mic svg { width: 18px; height: 18px; }
+.chip.mic.on { color: #fff; background: var(--bad); }
+.chip.mic.on:hover:not(:disabled) { background: #f48e8e; color: #fff; }
+.chip.mic.on::before { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid var(--bad); pointer-events: none;
+  opacity: calc(.2 + var(--lvl, 0) * .8); transform: scale(calc(1 + var(--lvl, 0) * .3)); transition: transform .09s linear, opacity .09s linear; }
+.chip.mic.wait::before { animation: micwait 1s ease-in-out infinite alternate; }
+@keyframes micwait { from { opacity: .15; } to { opacity: .7; } }
+.composer.listening { border-color: rgba(240, 122, 122, .55); box-shadow: 0 0 0 3px rgba(240, 122, 122, .1); }
+.composer.listening textarea { caret-color: transparent; }
+.hint.listening { color: var(--bad); }
+.hint.listening::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--bad); margin-right: 7px; vertical-align: 1px; animation: pulse .9s ease-in-out infinite alternate; }
 .send { width: 40px; height: 40px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; flex: none; margin-left: 4px; }
 .send:hover:not(:disabled) { background: #9a80ff; }
 .send:disabled { background: var(--line2); color: var(--muted); opacity: 1; }
@@ -889,6 +903,7 @@ input[type=range] { accent-color: var(--accent); width: 180px; }
           <button class="chip" id="visbtn" aria-haspopup="menu" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg><span class="lbl" id="vislbl">Vision</span></button>
           <div class="grow"></div>
           <button class="chip" id="modelbtn" aria-haspopup="menu" title="Choose the model"><span class="badge" id="modelbadge">?</span><span class="lbl" id="modellbl">loading…</span></button>
+          <button class="chip ic mic" id="micbtn" aria-pressed="false" aria-label="Speak instead of typing" title="Speak instead of typing: your words are recognized on this PC (Parakeet, on the processor) and appear in the message box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg></button>
           <button class="send" id="send" aria-label="Send"><svg id="sendicon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
         </div>
       </div>
@@ -1843,11 +1858,13 @@ STARTERS.forEach(([t, q, file]) => {
 });
 function newChat() {
   // (an answer being written goes on in the background: see send)
+  if (MIC.on) micStop(true);
   saveDraft();
   S.chat = null; S.view++; S.msgs = []; render(); recents(); setGauge(0, S.status && S.status.ctx_limit); loadDraft(); $("input").focus();
   history.replaceState(null, "", "#");
 }
 async function openChat(id, keepScroll) {
+  if (MIC.on && id !== S.chat) micStop(true);
   if (id !== S.chat) saveDraft();
   const run = runOf(id);
   if (run && run.L) {
@@ -4477,9 +4494,152 @@ async function renderKiwix() {
   } catch (e) { }
 }
 
+// ---------------------------------------------------------------- speech input
+// The microphone, as LISTENERAI listens: the recording is cut into pieces at the speaker's pauses (a loudness gate
+// here; Silero there) and each piece goes to the server, where Parakeet turns it into text on the processor
+// (app/listen.py). The words appear in the message box while you speak (the piece in progress is read again about
+// once a second, and its final text replaces that when you pause); nothing is sent until you send.
+const MIC_RATE = 16000, MIC_FRAME = 320;                      // 20 ms frames at 16 kHz
+const MIC_PAUSE = 0.9, MIC_MAX = 25, MIC_IDLE = 30, MIC_PRE = 15; // s of quiet that end a piece; longest piece; quiet that stops listening; frames kept from before speech
+const MIC_ON_SVG = '<svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2.4" fill="currentColor"/></svg>';
+const MIC = { on: false, stopping: null };
+const MIC_TAP = "class T extends AudioWorkletProcessor { process(i) { const c = i[0] && i[0][0]; if (c) this.port.postMessage(c.slice(0)); return true; } } registerProcessor('rapidli-tap', T);";
+async function micStart() {
+  if (MIC.on || MIC.stopping) return;
+  if (!window.isSecureContext || !navigator.mediaDevices || !window.AudioWorkletNode)
+    return toast("The microphone works when Rapidli is opened as http://127.0.0.1:" + location.port + " or localhost");
+  let st;
+  try { st = await api("/api/listen/warm", {}); } catch (e) { return toast("Speech input: " + e.message); }
+  if (!st.available) return toast(st.why, { label: "Copy the command", run: () => navigator.clipboard.writeText("py -m pip install onnx-asr onnxruntime").then(() => toast("Copied: run it, then restart Rapidli")) });
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+  catch (e) { return toast(e.name === "NotAllowedError" ? "The browser did not allow the microphone: allow it in the site settings (the icon left of the address)" : "No microphone could be opened: " + e.message); }
+  const ctx = new AudioContext();
+  try { await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([MIC_TAP], { type: "text/javascript" }))); }
+  catch (e) { stream.getTracks().forEach(t => t.stop()); ctx.close(); return toast("The microphone could not be read in this browser"); }
+  const src = ctx.createMediaStreamSource(stream), tap = new AudioWorkletNode(ctx, "rapidli-tap");
+  const a = input.selectionStart ?? input.value.length, b = input.selectionEnd ?? a;
+  Object.assign(MIC, { on: true, stream, ctx, src, tap, rate: ctx.sampleRate, acc: 0, n: 0, pos: 0, buf: [],
+    floor: 0.003, lvl: 0, pre: [], utt: null, run: 0, quiet: 0, lastSpeech: Date.now(), parts: [], ids: 0,
+    before: input.value.slice(0, a), after: input.value.slice(b), chain: Promise.resolve(), ready: st.state === "ready", busyPartial: false });
+  tap.port.onmessage = e => micFeed(e.data);
+  src.connect(tap);
+  const btn = $("micbtn"); btn.classList.add("on"); btn.classList.toggle("wait", !MIC.ready); btn.setAttribute("aria-pressed", "true");
+  btn.setAttribute("aria-label", "Stop listening"); btn.title = "Stop listening (Esc)"; btn.innerHTML = MIC_ON_SVG;
+  $("composer").classList.add("listening"); input.readOnly = true;
+  MIC.hint = $("hint").textContent; micHint();
+  if (!MIC.ready) micWaitReady();
+}
+function micHint(t) {
+  const h = $("hint"); h.classList.add("listening");
+  h.textContent = t || (MIC.ready ? "Listening: your words appear as you speak. Click the microphone or press Esc to stop; Enter stops and sends."
+    : "Listening. Getting the speech model ready, your words are kept meanwhile…");
+}
+async function micWaitReady() {
+  while (MIC.on && !MIC.ready) {
+    await new Promise(r => setTimeout(r, 700));
+    const st = await api("/api/listen").catch(() => ({}));
+    if (st.state === "ready") MIC.ready = true;
+    else if (st.state === "error") { toast(st.why); return micStop(true); }
+    else if (st.why) micHint("Listening. " + st.why.charAt(0).toUpperCase() + st.why.slice(1) + "…");
+  }
+  if (MIC.on) { $("micbtn").classList.remove("wait"); micHint(); }
+}
+// the browser's rate -> 16 kHz (the mean of the samples each output sample covers), then 20 ms frames
+function micFeed(x) {
+  const r = MIC.rate / MIC_RATE;
+  for (let i = 0; i < x.length; i++) {
+    MIC.acc += x[i]; MIC.n++; MIC.pos += 1;
+    if (MIC.pos >= r) { MIC.pos -= r; MIC.buf.push(MIC.acc / MIC.n); MIC.acc = 0; MIC.n = 0; }
+  }
+  while (MIC.buf.length >= MIC_FRAME) micFrame(Float32Array.from(MIC.buf.splice(0, MIC_FRAME)));
+}
+function micFrame(f) {
+  let e = 0; for (let i = 0; i < f.length; i++) e += f[i] * f[i];
+  const rms = Math.sqrt(e / f.length);
+  MIC.floor = rms < MIC.floor ? MIC.floor * 0.9 + rms * 0.1 : Math.min(0.05, MIC.floor * 1.002);
+  const speech = rms > Math.max(0.006, MIC.floor * 3.2);
+  MIC.lvl = MIC.lvl * 0.6 + 0.4 * Math.max(0, Math.min(1, (20 * Math.log10(rms + 1e-9) + 55) / 40));
+  $("micbtn").style.setProperty("--lvl", MIC.lvl.toFixed(2));
+  if (speech) MIC.lastSpeech = Date.now();
+  if (!MIC.utt) {
+    MIC.pre.push(f); if (MIC.pre.length > MIC_PRE) MIC.pre.shift();
+    MIC.run = speech ? MIC.run + 1 : 0;
+    if (MIC.run >= 3) { MIC.utt = { id: ++MIC.ids, frames: MIC.pre.splice(0), asked: Date.now() }; MIC.quiet = 0; MIC.parts.push({ id: MIC.utt.id, text: "", final: false }); }
+    else if (Date.now() - MIC.lastSpeech > MIC_IDLE * 1000) micStop();
+    return;
+  }
+  MIC.utt.frames.push(f);
+  MIC.quiet = speech ? 0 : MIC.quiet + 1;
+  const secs = MIC.utt.frames.length * MIC_FRAME / MIC_RATE;
+  if (MIC.quiet * MIC_FRAME / MIC_RATE >= MIC_PAUSE || secs >= MIC_MAX) return micClose();
+  if (Date.now() - MIC.utt.asked > 1000 && !MIC.busyPartial && MIC.ready) micPartial();
+}
+function micPcm(frames, cut) {
+  const n = frames.length - (cut || 0), out = new Int16Array(n * MIC_FRAME);
+  for (let k = 0; k < n; k++) { const f = frames[k]; for (let i = 0; i < MIC_FRAME; i++) out[k * MIC_FRAME + i] = Math.max(-32768, Math.min(32767, Math.round(f[i] * 32767))); }
+  return out;
+}
+async function micAsk(pcm) {
+  const r = await fetch("/api/listen", { method: "POST", headers: { "content-type": "application/octet-stream" }, body: pcm.buffer });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+  return j.text || "";
+}
+// the piece in progress, read again: its words so far show (a later final replaces them)
+async function micPartial() {
+  const u = MIC.utt; MIC.busyPartial = true; u.asked = Date.now();
+  try {
+    const t = await micAsk(micPcm(u.frames));
+    const p = MIC.parts.find(x => x.id === u.id);
+    if (p && !p.final) { p.text = t; micShow(); }
+  } catch (e) { } finally { MIC.busyPartial = false; }
+}
+// a pause (or the longest piece): its final text, in order behind the pieces before it
+function micClose() {
+  const u = MIC.utt; MIC.utt = null; MIC.run = 0;
+  if (!u) return;
+  const pcm = micPcm(u.frames, Math.max(0, MIC.quiet - 10));      // (keeps 0.2 s of the quiet after the words)
+  MIC.chain = MIC.chain.then(async () => {
+    const p = MIC.parts.find(x => x.id === u.id);
+    try { const t = await micAsk(pcm); if (p) { p.text = t; p.final = true; } }
+    catch (e) { if (p) p.final = true; toast("Speech input: " + e.message); }
+    micShow();
+  });
+}
+function micJoin(a, b) { return !a ? b : !b ? a : a + (/\s$/.test(a) ? "" : " ") + b; }
+function micShow() {
+  const said = MIC.parts.map(p => p.text).filter(Boolean).join(" ");
+  const head = micJoin(MIC.before, said);
+  input.value = head + (MIC.after && said && !/^\s/.test(MIC.after) ? " " : "") + MIC.after;
+  input.setSelectionRange(head.length, head.length);
+  input.dispatchEvent(new Event("input"));
+  input.scrollTop = input.scrollHeight;
+}
+// stops listening: the piece in progress is read to its end first (drop: thrown away, as when the chat changes)
+function micStop(drop) {
+  if (!MIC.on) return MIC.stopping || Promise.resolve();
+  MIC.on = false;
+  try { MIC.tap.port.onmessage = null; MIC.src.disconnect(); MIC.stream.getTracks().forEach(t => t.stop()); MIC.ctx.close(); } catch (e) { }
+  if (MIC.utt && !drop && MIC.utt.frames.length > 10) micClose(); else MIC.utt = null;
+  const btn = $("micbtn"); btn.classList.remove("on", "wait"); btn.style.removeProperty("--lvl"); btn.setAttribute("aria-pressed", "false");
+  btn.setAttribute("aria-label", "Speak instead of typing"); btn.title = "Speak instead of typing: your words are recognized on this PC (Parakeet, on the processor) and appear in the message box";
+  btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>';
+  $("composer").classList.remove("listening");
+  if (!drop && MIC.parts.some(p => !p.final)) micHint("Writing down the last words…");
+  MIC.stopping = (drop ? Promise.resolve() : MIC.chain).then(() => {
+    if (!drop) micShow();
+    input.readOnly = false; $("hint").classList.remove("listening"); $("hint").textContent = MIC.hint || $("hint").textContent;
+    MIC.stopping = null; if (!drop) input.focus();
+  });
+  return MIC.stopping;
+}
+$("micbtn").onclick = () => { if (MIC.on) micStop(); else if (!MIC.stopping) micStart(); };
+
 // ---------------------------------------------------------------- wiring
 const input = $("input");
 function sendNow() {
+  if (MIC.on || MIC.stopping) { micStop().then(() => sendNow()); return; }
   if (S.busy || $("send").disabled) return;
   if (!S.autoSend) { RUN.tries = 0; RUN.lastSig = null; RUN.fromLast = false; }
   let t = input.value; const imgs = S.atts.filter(a => a.id).map(a => a.id);
@@ -4516,6 +4676,7 @@ document.addEventListener("keydown", e => {
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
   if ($("dview")) return closeDiagram();
+  if (MIC.on && !$("menuhost").children.length) return micStop();
   if ($("menuhost").children.length) closeMenu(); else if ($("ovs").classList.contains("open")) closeSearches(); else if (SET.open) closeSettings(); else if (RUN.open) { if ($("runp").classList.contains("full")) runFull(false); else closeRun(); } else if (S.busy) stop(); else if (E.open) toggleEngine(false);
 });
 $("send").onclick = () => { if (S.busy) return stop(); sendNow(); };

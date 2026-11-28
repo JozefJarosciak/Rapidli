@@ -30,12 +30,16 @@ A release that ships built binaries (`engine/bin`) must include llama.cpp's `LIC
 | `ddgs` | web search through several engines | MIT |
 | `pypdf` | the text of attached PDFs | BSD-3-Clause |
 | `libzim` | reading Kiwix `.zim` files (offline Wikipedia) | GPL-3.0-or-later |
+| `onnx-asr`, `onnxruntime` | speech input (the microphone button) | MIT |
 
 Rapidli imports `libzim` only when it is installed and offline Wikipedia is used. If you redistribute Rapidli together
 with `libzim`, the GPL's terms apply to that combination.
 
 ## Content and services
 
+- **NVIDIA Parakeet TDT 0.6B v3**, the speech model behind the microphone button, is downloaded once (0.67 GB, the
+  int8 ONNX export `istupakov/parakeet-tdt-0.6b-v3-onnx`) from Hugging Face the first time the button is used; it is
+  NVIDIA's, under CC-BY-4.0.
 - **Wikipedia** editions (the Simple English one Rapidli offers at its first start, and the others in Settings ›
   Offline Wikipedia) are downloaded by the user from the Kiwix library (https://kiwix.org, library.kiwix.org). Their
   articles are written by Wikipedia's contributors and available under the Creative Commons Attribution-ShareAlike 4.0

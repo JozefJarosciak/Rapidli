@@ -3,3 +3,5 @@
 ddgs>=9        # web search through several engines (without it: DuckDuckGo's page only)        MIT
 pypdf>=5       # the text of attached PDFs                                                      BSD-3-Clause
 libzim>=3.4    # offline Wikipedia from Kiwix .zim files                                        GPL-3.0-or-later
+onnx-asr       # speech input: the microphone button (NVIDIA Parakeet, on the processor)          MIT
+onnxruntime    # runs that speech model                                                         MIT
