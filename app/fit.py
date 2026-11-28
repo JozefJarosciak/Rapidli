@@ -24,6 +24,9 @@ SPEC_SPILL_S = 3.0         # the drafting context reads ~800 tokens in 0.3 to 0.
 # Checked right after a start, before the workout puts load on the card.
 FREE_SHARE = 0.5
 WORKOUT_SPILL_S = 20       # seconds: a first pass with all lanes slower than this has spilled (it takes ~1 s when it fits)
+# threads of a projector on the processor: 16 read a 1600 x 711 picture in 15.4 s, 24 in 14, 32 in 13.6, 8 in 20
+# (i9-14900KF; an answer written meanwhile took 2.09 s against 2.00, 27 Nov)
+MMPROJ_THREADS = int(os.environ.get("RAPIDLI_MMPROJ_THREADS", "16"))
 LANE_EXTRA = 1.25          # what a lane really takes, against its states alone (see lanes_for in fit)
 VAULT_MB = 640             # the most the parked states may take (80 on a 35B; 10 on Inkling-2-Mini, see probe_budget)
 SPEC_CTX_MB = 1024         # the most an 8k drafting context may take; above it, 4k
@@ -227,11 +230,11 @@ def load_fits():
         return {}
 
 
-def fit_key(path, mtp=False, ctx_extra=8192, mmproj=None, margin=1200, lanes_max=None):
+def fit_key(path, mtp=False, ctx_extra=8192, mmproj=None, margin=1200, lanes_max=None, mmproj_cpu=False):
     """The key under which a fit of these settings is kept in data/fit.json (one with a lane maximum from the API is
     kept apart: it must not cap the model's own fit; so is one with a smaller projector than the usual 16-bit one)."""
     pn = os.path.basename(mmproj or "").lower()
-    vis = "" if not mmproj else "|vision" + (":" + pn if "mmproj" in pn and "f16" not in pn and pn != "mmproj.gguf" else "")
+    vis = "" if not mmproj else "|vision" + (":" + pn if "mmproj" in pn and "f16" not in pn and pn != "mmproj.gguf" else "") + ("|cpu" if mmproj_cpu else "")
     return (f"{path}|{os.path.getsize(path)}|{ctx_extra}|{bool(mtp)}" + vis + (f"|margin{margin}" if margin != 1200 else "")
             + (f"|lookup{LOOKUP}" if LOOKUP else "") + (f"|max{int(lanes_max)}" if lanes_max else ""))
 
@@ -598,10 +601,11 @@ def ctx_options(contexts, lanes, chosen, per_cell, per_lane, most, spare_mb=0):
 
 
 def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=print, kv=None, fresh=False, ctx_max=262144, mmproj=None, lanes_fixed=None, note=None,
-        lanes_max=None, lanes_try=None):
+        lanes_max=None, lanes_try=None, mmproj_cpu=False):
     """Starts the engine on `path` with as many lanes as fit (or lanes_fixed, when the user set a number; at most
     lanes_max, when the API's load asks for a maximum).
-    mmproj: the vision projector to load with the model.
+    mmproj: the vision projector to load with the model; mmproj_cpu: on the processor, none of the card (a picture
+    takes ~15 s instead of 0.5 and the lanes write on meanwhile; Bonsai 2.5's projector is 0.9 GB, 27 Nov).
     vault: parked states the engine can hold at once (RAPIDLI_VAULT): many lanes that each go on past their own
     ~300 tokens keep their state parked rather than reading the prompt again (~6 MB a slot on a 35B).
     note(event, seconds): told when the start takes longer than planned: "refit" (the kept fit did not hold, fitting
@@ -622,6 +626,9 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
         spec["lookup"] = LOOKUP
     if mmproj:
         spec["mmproj"] = mmproj
+        if mmproj_cpu:
+            spec.update(mmproj_cpu=1, mmproj_threads=MMPROJ_THREADS)
+    card_proj = None if mmproj_cpu else mmproj     # (what the card holds of the projector, for probe_budget)
     auto = ctx_extra == "auto"
     contexts = [c for c in CONTEXTS if c <= max(8192, int(ctx_max or 262144))]
     # (a long prompt is read in passes of `chunk` tokens: 320 for a Q2_0 model, two of its 160-column matrix tiles (see
@@ -635,7 +642,7 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
     common = dict(ctx=CTX, state=8, vault=vault, chunk=chunk, port=port, model=path, ctx_extra=8192 if auto else int(ctx_extra),
                   **({"kv": kv} if kv else {}), **spec)
     fits = load_fits()
-    key = fit_key(path, mtp, ctx_extra, mmproj, margin, lanes_max)
+    key = fit_key(path, mtp, ctx_extra, mmproj, margin, lanes_max, mmproj_cpu)
     cap = (lambda n: max(8, min(int(n), int(lanes_max)))) if lanes_max else (lambda n: n)
     # a mixture of experts larger than the card: its experts in the PC's memory (fitted every time it loads: what the
     # card and the PC's memory have free decides the cache)
@@ -663,7 +670,7 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
         common["ctx_extra"] = int(f0.get("ctx_extra") or common["ctx_extra"])
         # (the parked states and the drafting context as the probe cut them: a kept fit of Inkling started with 80
         # parked states again and filled the card)
-        common.update({k: v for k, v in probe_budget(path, common, margin, mmproj, lanes=f0["lanes"]).items() if k != "ctx_extra"})
+        common.update({k: v for k, v in probe_budget(path, common, margin, card_proj, lanes=f0["lanes"]).items() if k != "ctx_extra"})
         vault = int(common.get("vault") or vault)
         say(f"starting with {f0['lanes']} lanes and {common['ctx_extra'] // 1024}k of conversation context (fitted {f0.get('at', '')})")
         eng.start(lanes=f0["lanes"], **common)
@@ -709,7 +716,7 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
         eng.stop(port)
         common, vault = dict(asked), asked_vault
     # 1. the probe
-    cut = probe_budget(path, common, margin, mmproj)
+    cut = probe_budget(path, common, margin, card_proj)
     if cut:
         say("this model's attention cache is large: " + ", ".join(
             {"vault": f"{cut.get('vault')} parked conversations instead of {common.get('vault')}",

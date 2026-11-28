@@ -512,6 +512,10 @@ with tempfile.TemporaryDirectory() as td:
             R.STATE.update(models=old_models, **old_now)
     finally:
         R.STATE_FILE, R.settings.load = old_state, old_load
+check("a projector on the processor keeps a fit of its own", R.fit.fit_key(__file__, mmproj="x-mmproj-BF16.gguf", mmproj_cpu=True).count("|vision|cpu") == 1
+      and "|cpu" not in R.fit.fit_key(__file__, mmproj="x-mmproj-BF16.gguf"))
+check("load options: vision_cpu true or false, anything else refused", R.load_options({"vision_cpu": True}) == ({"vision_cpu": True}, None)
+      and R.load_options({"vision_cpu": "yes"})[0] is None)
 check("a lane maximum keeps its fit apart from the model's own", R.fit.fit_key(__file__, lanes_max=24).endswith("|max24") and "|max" not in R.fit.fit_key(__file__))
 st, s = call("GET", "/api/v1/status")
 check("status: free lanes, context limit and use, free context places, vision, template, GPU memory, load progress",

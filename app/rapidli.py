@@ -500,6 +500,10 @@ def load_options(b):
         if not isinstance(b["drafting"], bool):
             return None, "drafting: true or false"
         o["drafting"] = b["drafting"]
+    if b.get("vision_cpu") is not None:
+        if not isinstance(b["vision_cpu"], bool):
+            return None, "vision_cpu: true (the projector on the processor: none of the card, a picture takes seconds) or false"
+        o["vision_cpu"] = b["vision_cpu"]
     return o, None
 
 
@@ -767,7 +771,8 @@ def load_model(m, fresh=False, why=None, opts="keep", lanes_try=None):
                 if lanes_max and lanes_fixed:         # ("lanes" from the API is a maximum)
                     lanes_fixed, lanes_max = min(lanes_fixed, lanes_max), None
                 how = dict(mtp=bool(m.get("mtp")) and opts.get("drafting", es.get("drafting", True)), ctx_extra=opts.get("context") or ctx_setting(m),
-                           mmproj=mmproj, margin=int(opts.get("margin_mb") or es.get("margin_mb") or 1200))
+                           mmproj=mmproj, margin=int(opts.get("margin_mb") or es.get("margin_mb") or 1200),
+                           mmproj_cpu=bool(mmproj) and bool(opts.get("vision_cpu", es.get("vision_cpu", False))))
                 # the progress bar: the time this load is expected to take, adjusted when fit() has to do more
                 key, gb = fit.fit_key(m["path"], **how, lanes_max=lanes_max), m["bytes"] / 2**30
                 mode = "fixed" if lanes_fixed else "cached" if fit.reuses(key, fresh) or (lanes_try and fit.reuses(key)) else "fit"
@@ -2738,6 +2743,7 @@ class Handler(BaseHTTPRequestHandler):
                             "contexts_tokens": sum(c.tokens for c in ctxs)},
                 "context_places": {"slots": slots, "used": used, "free": (slots - used) if isinstance(slots, int) and isinstance(used, int) else None},
                 "vision": bool(st.get("vision")), "vision_file": f.get("vision_file") if st.get("vision") else None, "can_see": bool(m and vision_files(m)),
+                "vision_cpu": bool(st.get("vision_cpu")),
                 "template": f.get("template") or (fanmod.TPL.get("kind") if st else None),
                 "top_p": bool(st.get("top_p")), "plain_mode": "busy" in st,
                 "plain": {"running": len(GATE.plain), "max": int(cfg.get("plain_max") or 0)},

@@ -853,6 +853,8 @@ int main(int argc, char ** argv) {
     int n_spec  = 0;
     int ctx_extra = 0;         // version 2: attention cells reserved for long parked prompts (a chat's history)
     std::string mmproj_path;   // version 2: the model's vision projector (images)
+    bool mmproj_cpu = false;   // version 6: the projector on the processor (--mmproj-cpu 1): none of the card, slower pictures
+    int  mmproj_threads = 8;   // version 6: threads of a projector on the processor (--mmproj-threads)
     int spec_batch = 256;      // tokens read per pass by /spec (19 Nov: 256, was 64: cold reads ran ~3x slower than the lanes)
     int spec_ctx = 4096;       // version 2: tokens of context of the drafting pair
     int n_lookup = 0;          // version 3: tokens drafted by copying from the text (0 = off); /spec runs on it alone without an MTP head
@@ -894,6 +896,8 @@ int main(int argc, char ** argv) {
         else if (a == "--spec-batch") { spec_batch = std::max(16, std::min(1024, atoi(argv[i + 1]))); }
         else if (a == "--ctx-extra") { ctx_extra = std::max(0, atoi(argv[i + 1])); }
         else if (a == "--mmproj")  { mmproj_path = argv[i + 1]; }
+        else if (a == "--mmproj-cpu") { mmproj_cpu = atoi(argv[i + 1]) != 0; }
+        else if (a == "--mmproj-threads") { mmproj_threads = std::max(1, atoi(argv[i + 1])); }
         else if (a == "--kv")      { kv_type    = argv[i + 1]; }
         else if (a == "--experts-ram")   { experts_ram   = atoi(argv[i + 1]); }
         else if (a == "--moe-cache-mib") { moe_cache_mib = std::max(0LL, atoll(argv[i + 1])); }
@@ -1050,10 +1054,10 @@ int main(int argc, char ** argv) {
 
     if (!mmproj_path.empty()) {
         mtmd_context_params mp2 = mtmd_context_params_default();
-        mp2.use_gpu = true; mp2.n_threads = threads; mp2.print_timings = false; mp2.warmup = false;
+        mp2.use_gpu = !mmproj_cpu; mp2.n_threads = mmproj_cpu ? mmproj_threads : threads; mp2.print_timings = false; mp2.warmup = false;
         eng.mctx = mtmd_init_from_file(mmproj_path.c_str(), eng.model, mp2);
         if (!eng.mctx) { fprintf(stderr, "engine: the vision projector did not load: %s\n", mmproj_path.c_str()); }
-        else { fprintf(stderr, "engine: vision projector loaded (images)\n"); }
+        else { fprintf(stderr, "engine: vision projector loaded (images)%s\n", mmproj_cpu ? " on the processor" : ""); }
     }
 
     std::thread worker([&] { eng.run(); });
@@ -1205,7 +1209,7 @@ int main(int argc, char ** argv) {
         json s = {{"lanes", eng.lanes}, {"width", (int) eng.width}, {"prefill_passes", (long long) eng.n_prefill}, {"passes", np}, {"mean_pass_ms", np ? eng.ms_pass / np : 0.0}, {"generated_tokens", (long long) eng.n_tokens},
                   {"prompt_tokens", (long long) eng.n_prompt}, {"requests_done", (long long) eng.n_done},
                   {"sessions", (int) eng.n_sessions}, {"session_slots", (int) eng.vault.size()}, {"forks", (long long) eng.n_forks}, {"moves", (long long) eng.n_moves},
-                  {"model", model_path}, {"vision", eng.mctx != nullptr}, {"ctx_lane", eng.ctx_lane}, {"ctx_extra", eng.ctx_extra}, {"spec_ctx", spec.tgt ? spec_ctx : 0}, {"spec_batch", spec.n_batch}, {"spec_slots", 4},
+                  {"model", model_path}, {"vision", eng.mctx != nullptr}, {"vision_cpu", eng.mctx != nullptr && mmproj_cpu}, {"ctx_lane", eng.ctx_lane}, {"ctx_extra", eng.ctx_extra}, {"spec_ctx", spec.tgt ? spec_ctx : 0}, {"spec_batch", spec.n_batch}, {"spec_slots", 4},
                   {"vault", (int) eng.vault.size()},
                   // version 5: lanes with a request now, requests waiting for a lane, whether top_p is applied
                   {"busy", (int) eng.busy_now}, {"queued", queued}, {"top_p", g_set_sampling_p != nullptr},
@@ -1559,11 +1563,49 @@ int main(int argc, char ** argv) {
         const int base = body.value("session", -1);
         const std::string text = body.value("prefix", std::string()) + mtmd_default_marker() + body.value("suffix", std::string());
         const std::string name = body.value("name", std::string());
+        // version 6: a projector on the processor reads the picture here, in the request's own thread: in the job it
+        // took 13-21 s on the processor (1600 x 711 pixels), and every lane stood still for that long. The job then
+        // only decodes the embeddings it made, on the card. (A projector on the card reads it in the job: 0.5 s.)
+        struct Pre {
+            mtmd_helper_bitmap_wrapper bw{nullptr, nullptr};
+            mtmd_input_chunks * chunks = nullptr;
+            std::vector<std::vector<float>> embd;     // per chunk; empty for text chunks
+            int n_tok = 0;
+            ~Pre() { if (chunks) { mtmd_input_chunks_free(chunks); } if (bw.bitmap) { mtmd_bitmap_free(bw.bitmap); } }
+        };
+        std::shared_ptr<Pre> pre;
+        if (mmproj_cpu) {
+            pre = std::make_shared<Pre>();
+            std::string perr;
+            pre->bw = mtmd_helper_bitmap_init_from_buf(eng.mctx, bytes.data(), bytes.size(), false, mtmd_helper_init_opt_default());
+            if (!pre->bw.bitmap) { perr = "the image could not be read (jpg, png, bmp or gif)"; }
+            else {
+                pre->chunks = mtmd_input_chunks_init();
+                mtmd_input_text it{text.c_str(), text.size(), false, true};
+                const mtmd_bitmap * bm = pre->bw.bitmap;
+                if (mtmd_tokenize(eng.mctx, pre->chunks, &it, &bm, 1) != 0) { perr = "the image could not be tokenized"; }
+                else {
+                    pre->n_tok = (int) mtmd_helper_get_n_tokens(pre->chunks);
+                    const size_t n_embd = (size_t) llama_model_n_embd_inp(eng.model);
+                    static std::mutex proj_mu;            // (the projector keeps its output in itself: one picture at a time)
+                    std::lock_guard<std::mutex> lk(proj_mu);
+                    for (size_t k = 0; k < mtmd_input_chunks_size(pre->chunks); ++k) {
+                        const mtmd_input_chunk * c = mtmd_input_chunks_get(pre->chunks, k);
+                        pre->embd.emplace_back();
+                        if (mtmd_input_chunk_get_type(c) == MTMD_INPUT_CHUNK_TYPE_TEXT) { continue; }
+                        if (mtmd_encode_chunk(eng.mctx, c) != 0) { perr = "reading the image failed"; break; }
+                        const float * e = mtmd_get_output_embd(eng.mctx);
+                        pre->embd.back().assign(e, e + n_embd * mtmd_input_chunk_get_n_tokens(c));
+                    }
+                }
+            }
+            if (!perr.empty()) { res.status = 400; res.set_content(json({{"error", perr}}).dump(), "application/json"); return; }
+        }
         auto prom = std::make_shared<std::promise<json>>();
         auto fut = prom->get_future();
         {
             std::lock_guard<std::mutex> lk(eng.job_mu);
-            eng.jobs.push_back([&eng, prom, bytes, base, text, name]() {
+            eng.jobs.push_back([&eng, prom, bytes, base, text, name, pre]() {
                 json out;
                 int sl = -1;
                 llama_pos p0 = 0;
@@ -1582,12 +1624,24 @@ int main(int argc, char ** argv) {
                 bool ok = true;
                 if (base >= 0) { ok = llama_fq_fork(eng.ctx, eng.lanes + base, &seq, 1) != 0; }
                 else { llama_memory_seq_rm(mem, seq, -1, -1); }
-                mtmd_helper_bitmap_wrapper bw = ok ? mtmd_helper_bitmap_init_from_buf(eng.mctx, bytes.data(), bytes.size(), false, mtmd_helper_init_opt_default())
-                                                   : mtmd_helper_bitmap_wrapper{nullptr, nullptr};
+                mtmd_helper_bitmap_wrapper bw = ok && !pre ? mtmd_helper_bitmap_init_from_buf(eng.mctx, bytes.data(), bytes.size(), false, mtmd_helper_init_opt_default())
+                                                           : mtmd_helper_bitmap_wrapper{nullptr, nullptr};
                 int n_tok = 0;
                 llama_pos np = p0;
                 std::string err;
                 if (!ok) { err = "the fork failed"; }
+                else if (pre) {
+                    n_tok = pre->n_tok;
+                    std::lock_guard<std::mutex> pk(eng.pass_mu);
+                    for (size_t k = 0; k < mtmd_input_chunks_size(pre->chunks) && err.empty(); ++k) {
+                        const mtmd_input_chunk * c = mtmd_input_chunks_get(pre->chunks, k);
+                        llama_pos nn = np;
+                        const int32_t rc = mtmd_input_chunk_get_type(c) == MTMD_INPUT_CHUNK_TYPE_TEXT
+                            ? mtmd_helper_eval_chunk_single(eng.mctx, eng.ctx, c, np, seq, eng.chunk, false, &nn)
+                            : mtmd_helper_decode_image_chunk(eng.mctx, eng.ctx, c, pre->embd[k].data(), np, seq, eng.chunk, &nn, nullptr, nullptr);
+                        if (rc != 0) { err = "reading the image failed"; } else { np = nn; }
+                    }
+                }
                 else if (!bw.bitmap) { err = "the image could not be read (jpg, png, bmp or gif)"; }
                 else {
                     mtmd_input_chunks * chunks = mtmd_input_chunks_init();

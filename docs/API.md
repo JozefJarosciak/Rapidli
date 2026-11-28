@@ -80,8 +80,9 @@ for this model, else Settings › Engine). `mtp`: it drafts tokens ahead with it
 | `margin_mb` | graphics memory left free beside the lanes, in MB |
 | `vision` | `true`: loaded with the model's preferred projector when it has one; `false`: without (about 0.9 GB more for lanes); a file name of its `vision_files`: with that one (`400` when it has no such file). Left out: the choice made in the app |
 | `drafting` | `false`: no drafting by the model's MTP head |
+| `vision_cpu` | `true`: the projector runs on the processor and takes none of the card (Ternary-Bonsai-2.5-27B's: 0.9 GB more for lanes or context); a picture then takes about 15 s instead of 0.5, and the lanes go on writing meanwhile |
 
-`lanes`, `context`, `margin_mb`, `vision` and `drafting` are for this load only: the settings are not changed. A refit
+`lanes`, `context`, `margin_mb`, `vision`, `drafting` and `vision_cpu` are for this load only: the settings are not changed. A refit
 or a reload after an engine crash keeps them; a load chosen in the app uses the settings again. A fit with a lane
 maximum is kept apart from the model's own fit. The model already loaded with other options is loaded again.
 `GET /api/v1/status` shows them under `load_options`. When Rapidli starts again, it loads the model of the last load
@@ -378,7 +379,7 @@ once it has passed.
   in one go (longer text is read into a parked state first, by itself). `contexts`, `contexts_max`,
   `contexts_tokens`: the API's contexts now, the most there can be, the tokens they hold.
 - `context_places`: the engine's places for parked states (the app's own conversations and layouts use some).
-- `vision`: images can be read now; `vision_file`: with which projector (`null` when not known: the app was restarted
+- `vision`: images can be read now (`vision_cpu`: by a projector on the processor); `vision_file`: with which projector (`null` when not known: the app was restarted
   beside a running engine); `can_see`: the model has a projector, loaded or not; `template`: the model's chat format (`chatml`, `gemma4`, `inkling`); `top_p`: the
   engine applies `top_p` (with an older `llama.dll` it is accepted and not applied).
 - `plain_mode`: the engine can write plain replies (version 5; an older engine answers them with `501`). `plain`: plain
