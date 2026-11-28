@@ -467,6 +467,9 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 @keyframes micwait { from { opacity: .15; } to { opacity: .7; } }
 .chip.mic.on { box-shadow: 0 0 0 0 rgba(240, 122, 122, .6); animation: micglow 1.4s ease-out infinite; }
 @keyframes micglow { 0% { box-shadow: 0 0 0 0 rgba(240, 122, 122, .55); } 100% { box-shadow: 0 0 0 12px rgba(240, 122, 122, 0); } }
+/* hands-free: listening again when the answer is done (a red ring that breathes; a click ends it) */
+.chip.mic.armed { color: var(--bad); }
+.chip.mic.armed::before { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid var(--bad); pointer-events: none; animation: micwait 1.2s ease-in-out infinite alternate; }
 .composer.listening { border-color: #f07a7a; background: linear-gradient(180deg, rgba(240, 122, 122, .09), rgba(240, 122, 122, .03)) , var(--panel);
   animation: recborder 1.6s ease-in-out infinite alternate; }
 @keyframes recborder { from { box-shadow: 0 0 0 3px rgba(240, 122, 122, .12), 0 0 18px rgba(240, 122, 122, .10); } to { box-shadow: 0 0 0 4px rgba(240, 122, 122, .28), 0 0 28px rgba(240, 122, 122, .22); } }
@@ -3019,6 +3022,7 @@ async function send(text, opts) {
   const wrote = r.chat, onIt = runHere() === r;
   RUNS.delete(r);
   if (!onIt) {                 // the user went to another chat meanwhile: the answer is saved with its own
+    if (MIC_LOOP) micArm(false);
     recents(); syncSend();
     if (!error && !stopped) { const t = (RECENTS.find(x => x.id === wrote) || {}).title || "the other chat"; toast(`The answer in “${t.slice(0, 40)}” is ready`, { label: "Open", run: () => openChat(wrote) }); }
     return;
@@ -3053,6 +3057,8 @@ async function send(text, opts) {
   }
 
   if (!error && !stopped) loadSuggest();
+  // hands-free (a spoken "send"): listening again now that the answer is written; a stopped or failed answer ends it
+  if (MIC_LOOP) { if (!error && !stopped) micAgain(); else micArm(false); }
 }
 async function stop() { const r = runHere(); if (r) await api("/api/stop", { run: r.id, chat: r.chat }).catch(() => {}); }
 // an answer that stopped at its length limit, written on in place (the new text streams onto its end)
@@ -4533,6 +4539,7 @@ const MIC_RATE = 16000, MIC_FRAME = 320;                      // 20 ms frames at
 const MIC_PAUSE = 0.9, MIC_MAX = 25, MIC_IDLE = 30, MIC_PRE = 15; // s of quiet that end a piece; longest piece; quiet that stops listening; frames kept from before speech
 const MIC_ON_SVG = '<svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2.4" fill="currentColor"/></svg>';
 const MIC = { on: false, stopping: null };
+const MIC_TITLE = "Speak instead of typing: your words are recognized on this PC (Parakeet, on the processor) and appear in the message box. Say “send” at the end to send hands-free";
 const MIC_TAP = "class T extends AudioWorkletProcessor { process(i) { const c = i[0] && i[0][0]; if (c) this.port.postMessage(c.slice(0)); return true; } } registerProcessor('rapidli-tap', T);";
 async function micStart() {
   if (MIC.on || MIC.stopping) return;
@@ -4545,13 +4552,14 @@ async function micStart() {
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
   catch (e) { return toast(e.name === "NotAllowedError" ? "The browser did not allow the microphone: allow it in the site settings (the icon left of the address)" : "No microphone could be opened: " + e.message); }
   const ctx = new AudioContext();
+  if (ctx.state === "suspended") await ctx.resume().catch(() => {});   // (started again by itself in hands-free: no click this time)
   try { await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([MIC_TAP], { type: "text/javascript" }))); }
   catch (e) { stream.getTracks().forEach(t => t.stop()); ctx.close(); return toast("The microphone could not be read in this browser"); }
   const src = ctx.createMediaStreamSource(stream), tap = new AudioWorkletNode(ctx, "rapidli-tap");
   const a = input.selectionStart ?? input.value.length, b = input.selectionEnd ?? a;
   Object.assign(MIC, { on: true, stream, ctx, src, tap, rate: ctx.sampleRate, acc: 0, n: 0, pos: 0, buf: [],
     floor: 0.003, lvl: 0, frames: 0, pre: [], utt: null, run: 0, quiet: 0, lastSpeech: Date.now(), parts: [], ids: 0,
-    before: input.value.slice(0, a), after: input.value.slice(b), chain: Promise.resolve(), ready: st.state === "ready", busyPartial: false, sendWord: false });
+    before: input.value.slice(0, a), after: input.value.slice(b), chain: Promise.resolve(), ready: st.state === "ready", busyPartial: false, sendWord: false, haltWord: false });
   tap.port.onmessage = e => micFeed(e.data);
   src.connect(tap);
   const btn = $("micbtn"); btn.classList.add("on"); btn.classList.toggle("wait", !MIC.ready); btn.setAttribute("aria-pressed", "true");
@@ -4570,7 +4578,7 @@ function micBars(l) {
 function micHint(t) {
   $("recsay").textContent = t ? t.replace(/^Listening[.:]\s*/, "") : (MIC.ready ? "Listening… pause, then say “send” to send" : "Getting the speech model ready… your words are kept");
   const h = $("hint"); h.classList.add("listening");
-  h.textContent = t || (MIC.ready ? "Listening: your words appear as you speak. Say “send” at the end to send; click the microphone or press Esc to stop; Enter stops and sends."
+  h.textContent = t || (MIC.ready ? "Listening: your words appear as you speak. Say “send” at the end to send (the microphone comes back for your next question), “stop recording” to stop; Esc stops too."
     : "Listening. Getting the speech model ready, your words are kept meanwhile…");
 }
 async function micWaitReady() {
@@ -4605,7 +4613,7 @@ function micFrame(f) {
     MIC.pre.push(f); if (MIC.pre.length > MIC_PRE) MIC.pre.shift();
     MIC.run = speech ? MIC.run + 1 : 0;
     if (MIC.run >= 3) { MIC.utt = { id: ++MIC.ids, frames: MIC.pre.splice(0), asked: Date.now() }; MIC.quiet = 0; MIC.parts.push({ id: MIC.utt.id, text: "", final: false }); }
-    else if (Date.now() - MIC.lastSpeech > MIC_IDLE * 1000) micStop();
+    else if (Date.now() - MIC.lastSpeech > MIC_IDLE * 1000) { micArm(false); micStop(); }   // (silence also ends hands-free)
     return;
   }
   MIC.utt.frames.push(f);
@@ -4631,7 +4639,7 @@ async function micPartial() {
   try {
     const t = await micAsk(micPcm(u.frames));
     const p = MIC.parts.find(x => x.id === u.id);
-    if (p && !p.final) { p.text = micSendCut(t)[0]; micShow(); }
+    if (p && !p.final) { p.text = micSendCut(micSendCut(t)[0], false, MIC_HALT)[0]; micShow(); }
   } catch (e) { } finally { MIC.busyPartial = false; }
 }
 // a pause (or the longest piece): its final text, in order behind the pieces before it
@@ -4645,23 +4653,47 @@ function micClose() {
     try {
       const t = await micAsk(pcm);
       if (p) {
-        const [rest, go] = micSendCut(t);
-        p.text = go ? rest : t; p.final = true;
-        if (go) { if (!rest) p.pcm = null; MIC.sendWord = true; }   // (a piece that was only the command is left out of the polish)
+        const [rest, go] = micSendCut(t), [rest2, halt] = go ? [rest, false] : micSendCut(t, false, MIC_HALT);
+        p.text = go ? rest : halt ? rest2 : t; p.final = true;
+        if ((go || halt) && !p.text) p.pcm = null;          // (a piece that was only the command is left out of the polish)
+        if (go) MIC.sendWord = true;
+        if (halt) MIC.haltWord = true;
       }
     }
     catch (e) { if (p) p.final = true; toast("Speech input: " + e.message); }
     micShow();
-    if (MIC.sendWord && MIC.on) { micHint("Sending…"); sendNow(); }
+    if (MIC.sendWord && MIC.on) { MIC_LOOP = true; micHint("Sending…"); sendNow(); }
+    else if (MIC.haltWord && MIC.on) { MIC_LOOP = false; micStop(); }
   });
+}
+// Hands-free: after a spoken "send" the microphone comes back by itself when the answer is written, until "stop
+// recording" is said (or the microphone is clicked, Esc pressed, a message typed, another chat opened).
+let MIC_LOOP = false;
+function micArm(on) {
+  if (!on) MIC_LOOP = false;
+  const b = $("micbtn"), armed = on && MIC_LOOP && !MIC.on;
+  b.classList.toggle("armed", armed);
+  if (armed) b.title = "Hands-free: listening again when the answer is done. Click to stop";
+  else if (!MIC.on) b.title = MIC_TITLE;
+}
+function micAgain() {
+  if (!MIC_LOOP) return;
+  setTimeout(() => {
+    if (!MIC_LOOP || MIC.on || MIC.stopping || S.busy) return;
+    micArm(true);
+    micStart().then(() => { $("micbtn").classList.remove("armed"); if (!MIC.on) micArm(false); else micHint("Listening again: say “send” to send, “stop recording” to stop"); });
+  }, 500);
 }
 // A spoken "send" sends: the command as its own sentence at the end of a piece (said before a pause), in English or
 // in Czech, Slovak or German, with "ok" / "and" / "now" before it. "Write an email and send it." stays text.
 const MIC_SEND_WORDS = "(?:(?:ok(?:ay)?|and|now|a|tak)[,\\s]+)?(?:send(?: it| this| now| the message)?|submit(?: it)?|pošli(?: to)?|odošli(?: to)?|odešli(?: to)?|odoslať|odeslat|abschicken|absenden|senden)[\\s.!…]*$";
+// "stop recording" ends listening (and hands-free) without sending, said the same way
+const MIC_HALT_WORDS = "(?:(?:ok(?:ay)?|and|now|a|tak)[,\\s]+)?(?:stop(?: the)? (?:recording|listening)|stop|zastav(?: nahrávanie| nahrávání| to)?|prestaň(?: nahrávať)?|přestaň(?: nahrávat)?|koniec nahrávania|konec nahrávání|aufnahme (?:stoppen|beenden)|stopp)[\\s.!…]*$";
 const MIC_SEND = new RegExp("(^|[.?!…]\\s+)" + MIC_SEND_WORDS, "i");
 const MIC_SEND_LOOSE = new RegExp("(^|[.?!…,;]\\s+)" + MIC_SEND_WORDS, "i");   // (after the polish, which may join it with a comma)
-function micSendCut(t, loose) {
-  const m = (t || "").match(loose ? MIC_SEND_LOOSE : MIC_SEND);
+const MIC_HALT = [new RegExp("(^|[.?!…]\\s+)" + MIC_HALT_WORDS, "i"), new RegExp("(^|[.?!…,;]\\s+)" + MIC_HALT_WORDS, "i")];
+function micSendCut(t, loose, words) {
+  const m = (t || "").match(words ? words[loose ? 1 : 0] : loose ? MIC_SEND_LOOSE : MIC_SEND);
   return m ? [t.slice(0, m.index + m[1].length).trim(), true] : [t || "", false];
 }
 function micJoin(a, b) { return !a ? b : !b ? a : a + (/\s$/.test(a) ? "" : " ") + b; }
@@ -4704,7 +4736,7 @@ function micStop(drop) {
   try { MIC.tap.port.onmessage = null; MIC.src.disconnect(); MIC.stream.getTracks().forEach(t => t.stop()); MIC.ctx.close(); } catch (e) { }
   if (MIC.utt && !drop && MIC.utt.frames.length > 10) micClose(); else MIC.utt = null;
   const btn = $("micbtn"); btn.classList.remove("on", "wait"); btn.style.removeProperty("--lvl"); btn.setAttribute("aria-pressed", "false");
-  btn.setAttribute("aria-label", "Speak instead of typing"); btn.title = "Speak instead of typing: your words are recognized on this PC (Parakeet, on the processor) and appear in the message box";
+  btn.setAttribute("aria-label", "Speak instead of typing"); btn.title = MIC_TITLE;
   btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>';
   $("composer").classList.remove("listening");
   clearInterval(MIC.clock); $("recbar").hidden = true; micBars(0);
@@ -4713,19 +4745,24 @@ function micStop(drop) {
     // (the polish read the command again with the words before it: it is taken off once more)
     const last = [...MIC.parts].reverse().find(p => p.text);
     if (MIC.sendWord && last) last.text = micSendCut(last.text, true)[0].replace(/[,;]$/, ".");
+    if (MIC.haltWord && last) last.text = micSendCut(last.text, true, MIC_HALT)[0].replace(/[,;]$/, ".");
     if (!drop) micShow();
     input.readOnly = false; $("hint").classList.remove("listening"); $("hint").textContent = MIC.hint || $("hint").textContent;
     MIC.stopping = null; if (!drop) input.focus();
+    if (drop) micArm(false); else if (MIC_LOOP) micArm(true);
   });
   return MIC.stopping;
 }
-$("micbtn").onclick = () => { if (MIC.on) micStop(); else if (!MIC.stopping) micStart(); };
+$("micbtn").onclick = () => {
+  if (MIC_LOOP) { micArm(false); if (MIC.on) micStop(); return; }      // (hands-free: a click ends it)
+  if (MIC.on) micStop(); else if (!MIC.stopping) micStart();
+};
 
 // ---------------------------------------------------------------- wiring
 const input = $("input");
 function sendNow() {
   if (MIC.on || MIC.stopping) { micStop().then(() => sendNow()); return; }
-  if (S.busy || $("send").disabled) return;
+  if (S.busy || $("send").disabled) { if (!S.busy) micArm(false); return; }   // (nothing to send: no hands-free wait for an answer)
   if (!S.autoSend) { RUN.tries = 0; RUN.lastSig = null; RUN.fromLast = false; }
   let t = input.value; const imgs = S.atts.filter(a => a.id).map(a => a.id);
   if ((S.docs || []).length) t = (t.trim() || "Here is a file.") + "\n\n" + docsText();
@@ -4745,7 +4782,7 @@ input.addEventListener("input", () => {
 });
 input.addEventListener("keydown", e => {
   const enterSends = !S.set || S.set.chat.send_on_enter !== false;
-  if (e.key === "Enter" && !e.isComposing && ((enterSends && !e.shiftKey && !e.ctrlKey) || (!enterSends && e.ctrlKey))) { e.preventDefault(); sendNow(); }
+  if (e.key === "Enter" && !e.isComposing && ((enterSends && !e.shiftKey && !e.ctrlKey) || (!enterSends && e.ctrlKey))) { e.preventDefault(); micArm(false); sendNow(); }
 });
 // shortcuts as in other chat apps: Ctrl+Shift+O a new chat, Ctrl+K the chat search, Ctrl+B the sidebar, "/" the message box
 document.addEventListener("keydown", e => {
@@ -4761,10 +4798,11 @@ document.addEventListener("keydown", e => {
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
   if ($("dview")) return closeDiagram();
-  if (MIC.on && !$("menuhost").children.length) return micStop();
+  if (MIC.on && !$("menuhost").children.length) { micArm(false); return micStop(); }
+  if (MIC_LOOP && !S.busy && !$("menuhost").children.length) return micArm(false);
   if ($("menuhost").children.length) closeMenu(); else if ($("ovs").classList.contains("open")) closeSearches(); else if (SET.open) closeSettings(); else if (RUN.open) { if ($("runp").classList.contains("full")) runFull(false); else closeRun(); } else if (S.busy) stop(); else if (E.open) toggleEngine(false);
 });
-$("send").onclick = () => { if (S.busy) return stop(); sendNow(); };
+$("send").onclick = () => { if (S.busy) return stop(); micArm(false); sendNow(); };
 $("newchat").onclick = newChat;
 $("sidebtn").onclick = () => { const a = $("app"); if (window.innerWidth <= 860) a.classList.toggle("sideopen"); else a.classList.toggle("noside"); };
 // on a narrow screen the sidebar lies over the conversation: a tap outside it, or choosing a chat, closes it

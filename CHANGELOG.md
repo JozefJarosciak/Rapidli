@@ -6,6 +6,10 @@
   takes the command off and sends the message, hands-free. Also "send it", "send now", "submit", with "okay" before it,
   and Czech, Slovak and German ("pošli to", "odošli", "absenden"). Only a sentence of its own counts: "Write an email
   and send it." stays text.
+- **Hands-free conversation**: after a spoken "send" the microphone comes back by itself when the answer is written
+  (a red ring on it meanwhile), so the next question can be said straight away. Saying "stop recording" (or "stop",
+  "zastav nahrávanie", "Aufnahme stoppen") stops listening without sending; clicking the microphone, Esc, a typed
+  message, another chat, a stopped answer or 30 s of silence end it too.
 
 ## 0.9.3: speak instead of typing, PTQ1_0, the picture reader on the processor (28 Nov 2026)
 
