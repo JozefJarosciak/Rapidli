@@ -691,5 +691,11 @@ L.available = lambda: "Speech input needs two Python packages"
 check("... without its packages it says so and does not load", L.status() == {"available": False, "state": "off",
       "why": "Speech input needs two Python packages", "model": L.NAME} and L.warm()["available"] is False)
 L.available = _keep_av
+check("... a sentence that opens like a question gets its question mark",
+      L.punctuate("Can you write a summary of the meeting. And list the action items.") == "Can you write a summary of the meeting? And list the action items."
+      and L.punctuate("What is the capital of France. Thanks.") == "What is the capital of France? Thanks."
+      and L.punctuate("Prečo to nefunguje.") == "Prečo to nefunguje?")
+check("... exclamations, commands and clauses keep their full stops",
+      all(L.punctuate(t) == t for t in ("What a day.", "When you are done, call me.", "Do it now.", "Have a look.", "Write me a story.", "Is it...")))
 print("ALL PASS" if not FAILED else f"{len(FAILED)} FAILED: " + "; ".join(FAILED))
 sys.exit(1 if FAILED else 0)

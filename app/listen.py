@@ -7,6 +7,7 @@ punctuation and capitals) through onnx-asr. It runs on the processor (int8), so 
 same cache LISTENERAI fills, so on a PC with both it is already there.
 
 Without onnx-asr and onnxruntime (pip install onnx-asr onnxruntime) speech input is off and says so."""
+import re
 import threading
 import time
 
@@ -109,6 +110,31 @@ def _let_go():
                 return
 
 
+# Parakeet puts in question marks from how a sentence sounds; a question said flatly, or cut by a pause, can still end
+# in a full stop. A sentence that opens the way questions do gets its question mark (English, and the most common
+# openings in Czech, Slovak and German). Left alone: "What a day.", commands ("Do it now.", "Have a look."), and a
+# question word with a comma after it, which opens a clause rather than a question ("When you are done, call me.").
+_AUX = re.compile(r"(?i)^(?:is|are|am|was|were|does|did|can|could|would|should|will|shall|"
+                  r"isn't|aren't|wasn't|weren't|doesn't|didn't|can't|couldn't|wouldn't|shouldn't|won't|haven't|hasn't|"
+                  r"do you|do we|do they|do i|have you|have we|have they|has it|"
+                  r"můžeš|můžete|môžeš|môžete|kannst|können|ist|sind)\b")
+_WH = re.compile(r"(?i)^(?:what(?! a\b)|why|how(?! (?:nice|great|good|lovely|wonderful|cool|sad|funny)\b)|who|whom|whose|where|when|which|"
+                 r"co|proč|jak|kdo|kde|kdy|který|která|které|čo|prečo|ako|kto|kedy|ktorý|ktorá|"
+                 r"warum|wie|wer|wo|wann|welche|welcher)\b")
+_SENT = re.compile(r"[^.!?…]+[.!?…]*")
+
+
+def punctuate(text):
+    """Full stops after sentences that open like questions become question marks."""
+    out = []
+    for s in _SENT.findall(text):
+        body = s.strip()
+        if body.endswith(".") and not body.endswith("..") and (_AUX.match(body) or (_WH.match(body) and "," not in body)):
+            s = s.rstrip()[:-1] + "?" + s[len(s.rstrip()):]
+        out.append(s)
+    return "".join(out)
+
+
 def transcribe(pcm):
     """The text in a piece of speech: pcm is 16 kHz mono 16-bit little-endian. Raises ValueError for a bad piece and
     RuntimeError when the recognizer cannot run."""
@@ -124,4 +150,4 @@ def transcribe(pcm):
     m = load()
     with _lock:
         _used = time.time()
-        return (m.recognize(audio, sample_rate=RATE) or "").strip()
+        return punctuate((m.recognize(audio, sample_rate=RATE) or "").strip())

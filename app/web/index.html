@@ -465,8 +465,22 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
   opacity: calc(.2 + var(--lvl, 0) * .8); transform: scale(calc(1 + var(--lvl, 0) * .3)); transition: transform .09s linear, opacity .09s linear; }
 .chip.mic.wait::before { animation: micwait 1s ease-in-out infinite alternate; }
 @keyframes micwait { from { opacity: .15; } to { opacity: .7; } }
-.composer.listening { border-color: rgba(240, 122, 122, .55); box-shadow: 0 0 0 3px rgba(240, 122, 122, .1); }
+.chip.mic.on { box-shadow: 0 0 0 0 rgba(240, 122, 122, .6); animation: micglow 1.4s ease-out infinite; }
+@keyframes micglow { 0% { box-shadow: 0 0 0 0 rgba(240, 122, 122, .55); } 100% { box-shadow: 0 0 0 12px rgba(240, 122, 122, 0); } }
+.composer.listening { border-color: #f07a7a; background: linear-gradient(180deg, rgba(240, 122, 122, .09), rgba(240, 122, 122, .03)) , var(--panel);
+  animation: recborder 1.6s ease-in-out infinite alternate; }
+@keyframes recborder { from { box-shadow: 0 0 0 3px rgba(240, 122, 122, .12), 0 0 18px rgba(240, 122, 122, .10); } to { box-shadow: 0 0 0 4px rgba(240, 122, 122, .28), 0 0 28px rgba(240, 122, 122, .22); } }
 .composer.listening textarea { caret-color: transparent; }
+/* while it listens: a red strip at the top of the message box - a blinking dot, REC and the time, a live meter of the voice */
+.recbar { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 6px 12px; border-radius: 14px; width: fit-content; max-width: 100%;
+  background: rgba(240, 122, 122, .16); border: 1px solid rgba(240, 122, 122, .45); color: #ffb3b3; font-size: 13px; }
+.recbar[hidden] { display: none; }
+.recbar .dot { width: 9px; height: 9px; border-radius: 50%; background: #ff5a5a; box-shadow: 0 0 8px #ff5a5a; animation: pulse .7s ease-in-out infinite alternate; flex: none; }
+.recbar b { color: #fff; font-weight: 700; letter-spacing: .06em; font-size: 12px; }
+.recbar .t { font-variant-numeric: tabular-nums; color: #fff; }
+.recbar .bars { display: flex; align-items: center; gap: 3px; height: 18px; flex: none; }
+.recbar .bars i { width: 3px; height: 4px; border-radius: 2px; background: #ff7a7a; transition: height .08s linear; }
+.recbar .say { color: #ffc9c9; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hint.listening { color: var(--bad); }
 .hint.listening::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--bad); margin-right: 7px; vertical-align: 1px; animation: pulse .9s ease-in-out infinite alternate; }
 .send { width: 40px; height: 40px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; flex: none; margin-left: 4px; }
@@ -907,6 +921,7 @@ input[type=range] { accent-color: var(--accent); width: 180px; }
       <div class="loadbar" id="loadbar" hidden></div>
       <div class="composer" id="composer">
         <div class="atts" id="atts"></div>
+        <div class="recbar" id="recbar" hidden role="status" aria-live="polite"><span class="dot"></span><b>REC</b><span class="t" id="rectime">0:00</span><span class="bars" id="recbars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="say" id="recsay">Listening… speak, and pause to let the words in</span></div>
         <label class="sr" for="input">Message</label>
         <textarea id="input" rows="1" placeholder="Ask anything"></textarea>
         <div class="row">
@@ -4535,7 +4550,7 @@ async function micStart() {
   const src = ctx.createMediaStreamSource(stream), tap = new AudioWorkletNode(ctx, "rapidli-tap");
   const a = input.selectionStart ?? input.value.length, b = input.selectionEnd ?? a;
   Object.assign(MIC, { on: true, stream, ctx, src, tap, rate: ctx.sampleRate, acc: 0, n: 0, pos: 0, buf: [],
-    floor: 0.003, lvl: 0, pre: [], utt: null, run: 0, quiet: 0, lastSpeech: Date.now(), parts: [], ids: 0,
+    floor: 0.003, lvl: 0, frames: 0, pre: [], utt: null, run: 0, quiet: 0, lastSpeech: Date.now(), parts: [], ids: 0,
     before: input.value.slice(0, a), after: input.value.slice(b), chain: Promise.resolve(), ready: st.state === "ready", busyPartial: false });
   tap.port.onmessage = e => micFeed(e.data);
   src.connect(tap);
@@ -4543,9 +4558,17 @@ async function micStart() {
   btn.setAttribute("aria-label", "Stop listening"); btn.title = "Stop listening (Esc)"; btn.innerHTML = MIC_ON_SVG;
   $("composer").classList.add("listening"); input.readOnly = true;
   MIC.hint = $("hint").textContent; micHint();
+  MIC.t0 = Date.now(); $("rectime").textContent = "0:00"; $("recbar").hidden = false;
+  MIC.clock = setInterval(() => { const s = Math.floor((Date.now() - MIC.t0) / 1000); $("rectime").textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }, 250);
   if (!MIC.ready) micWaitReady();
 }
+// the meter in the red strip: seven bars, the loudest in the middle, following the voice
+function micBars(l) {
+  const bars = $("recbars").children, shape = [.45, .7, .9, 1, .9, .7, .45];
+  for (let i = 0; i < bars.length; i++) bars[i].style.height = Math.round(4 + 14 * l * shape[i] * (0.75 + 0.5 * Math.random())) + "px";
+}
 function micHint(t) {
+  $("recsay").textContent = t ? t.replace(/^Listening[.:]\s*/, "") : (MIC.ready ? "Listening… speak, and pause to let the words in" : "Getting the speech model ready… your words are kept");
   const h = $("hint"); h.classList.add("listening");
   h.textContent = t || (MIC.ready ? "Listening: your words appear as you speak. Click the microphone or press Esc to stop; Enter stops and sends."
     : "Listening. Getting the speech model ready, your words are kept meanwhile…");
@@ -4576,6 +4599,7 @@ function micFrame(f) {
   const speech = rms > Math.max(0.006, MIC.floor * 3.2);
   MIC.lvl = MIC.lvl * 0.6 + 0.4 * Math.max(0, Math.min(1, (20 * Math.log10(rms + 1e-9) + 55) / 40));
   $("micbtn").style.setProperty("--lvl", MIC.lvl.toFixed(2));
+  if (++MIC.frames % 3 === 0) micBars(MIC.lvl);
   if (speech) MIC.lastSpeech = Date.now();
   if (!MIC.utt) {
     MIC.pre.push(f); if (MIC.pre.length > MIC_PRE) MIC.pre.shift();
@@ -4617,6 +4641,7 @@ function micClose() {
   const pcm = micPcm(u.frames, Math.max(0, MIC.quiet - 10));      // (keeps 0.2 s of the quiet after the words)
   MIC.chain = MIC.chain.then(async () => {
     const p = MIC.parts.find(x => x.id === u.id);
+    if (p) p.pcm = pcm;
     try { const t = await micAsk(pcm); if (p) { p.text = t; p.final = true; } }
     catch (e) { if (p) p.final = true; toast("Speech input: " + e.message); }
     micShow();
@@ -4631,6 +4656,30 @@ function micShow() {
   input.dispatchEvent(new Event("input"));
   input.scrollTop = input.scrollHeight;
 }
+// after the last piece: the pieces are read again together (up to 50 s at a time, a quarter second of quiet between),
+// so the punctuation comes from whole sentences - a question cut by a pause gets its question mark, and a pause in the
+// middle of a sentence leaves no full stop. Where that cannot run, the pieces' own texts stay.
+async function micPolish() {
+  const ps = MIC.parts.filter(p => p.pcm && p.text);
+  if (ps.length < 2) return;
+  micHint("Putting in the punctuation…");
+  const gap = new Int16Array(MIC_RATE / 4), groups = [[]];
+  let len = 0;
+  for (const p of ps) {
+    if (len + p.pcm.length > 50 * MIC_RATE && groups[groups.length - 1].length) { groups.push([]); len = 0; }
+    groups[groups.length - 1].push(p); len += p.pcm.length + gap.length;
+  }
+  for (const g of groups) {
+    if (g.length < 2) continue;
+    const all = new Int16Array(g.reduce((n, p) => n + p.pcm.length + gap.length, 0));
+    let at = 0;
+    for (const p of g) { all.set(p.pcm, at); at += p.pcm.length + gap.length; }
+    try {
+      const t = await micAsk(all);
+      if (t) { g[0].text = t; for (const p of g.slice(1)) p.text = ""; }
+    } catch (e) { }
+  }
+}
 // stops listening: the piece in progress is read to its end first (drop: thrown away, as when the chat changes)
 function micStop(drop) {
   if (!MIC.on) return MIC.stopping || Promise.resolve();
@@ -4641,8 +4690,9 @@ function micStop(drop) {
   btn.setAttribute("aria-label", "Speak instead of typing"); btn.title = "Speak instead of typing: your words are recognized on this PC (Parakeet, on the processor) and appear in the message box";
   btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>';
   $("composer").classList.remove("listening");
+  clearInterval(MIC.clock); $("recbar").hidden = true; micBars(0);
   if (!drop && MIC.parts.some(p => !p.final)) micHint("Writing down the last words…");
-  MIC.stopping = (drop ? Promise.resolve() : MIC.chain).then(() => {
+  MIC.stopping = (drop ? Promise.resolve() : MIC.chain.then(micPolish)).then(() => {
     if (!drop) micShow();
     input.readOnly = false; $("hint").classList.remove("listening"); $("hint").textContent = MIC.hint || $("hint").textContent;
     MIC.stopping = null; if (!drop) input.focus();
