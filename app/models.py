@@ -167,9 +167,10 @@ def header(path, want_template=True):
 
 
 # The weight types (ggml_type) Rapidli's engine reads. A file with another one is refused before the engine starts, with
-# the reason ("the engine stopped while starting" said nothing): PrismML's PTQ1_0 (type 143) needs their own llama.cpp
-# and was downloaded for Ternary-Bonsai-2.5 (26 Nov).
-ENGINE_TYPES = set(range(67))
+# the reason ("the engine stopped while starting" said nothing). PrismML's PTQ1_0 (type 143, ternary at 1.75 bits: the
+# same Ternary-Bonsai-2.5 weights as Q2_0 in 1.7 GB less) is read since 28 Nov; their PQ2_0 (142) still needs their own
+# llama.cpp.
+ENGINE_TYPES = set(range(67)) | {143}
 TYPE_NAMES = {142: "PQ2_0", 143: "PTQ1_0"}
 
 

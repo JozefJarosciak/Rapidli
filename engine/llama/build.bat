@@ -4,7 +4,9 @@ cd /d %~dp0
 rem (a fresh clone has none of these folders)
 for %%d in (lib bin obj\core obj\models) do if not exist %%d mkdir %%d
 if not defined LLAMA_DIR set LLAMA_DIR=%USERPROFILE%\.unsloth\llama.cpp
+rem the ggml DLLs whose exports llama.dll links against; GGML_BIN overrides (e.g. ..\cuda\out\bin for our own ggml build)
 set BIN=%LLAMA_DIR%\build\bin\Release
+if defined GGML_BIN set BIN=%GGML_BIN%
 dumpbin /nologo /exports "%BIN%\ggml.dll" > lib\ggml.exports.txt
 dumpbin /nologo /exports "%BIN%\ggml-base.dll" > lib\ggml-base.exports.txt
 py make_def.py ggml || exit /b 1

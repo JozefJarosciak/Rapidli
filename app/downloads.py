@@ -146,10 +146,10 @@ NOT_CHAT_TASK = {"text-to-image", "image-to-image", "text-to-video", "image-to-v
 QUANT = r"(?i)[-._]((?:i\d-)?(?:pt?q\d_\d|q\d+(?:_[a-z0-9]+)*|bf16|f16|f32|fp16|iq\d+(?:_[a-z0-9]+)*|tq\d(?:_\d)?))(?=[-._]|$)"
 
 
-# Quantizations Rapidli's engine cannot read, by the name of a file: PrismML's PTQ1_0 and PQ2_0 need their own llama.cpp
-# (a PTQ1_0 file was downloaded for Ternary-Bonsai-2.5 and then would not load, 26 Nov). Such files are not listed, and
-# a download is refused when the file's table of tensors holds a weight type the engine does not read (unreadable()).
-NOT_READ = re.compile(r"(?i)^p(t?)q\d_\d$")
+# Quantizations Rapidli's engine cannot read, by the name of a file: PrismML's PQ2_0 and PQ1_0 need their own llama.cpp
+# (their PTQ1_0 is read since 28 Nov). Such files are not listed, and a download is refused when the file's table of
+# tensors holds a weight type the engine does not read (unreadable()).
+NOT_READ = re.compile(r"(?i)^pq\d_\d$")
 
 
 def not_read(file):

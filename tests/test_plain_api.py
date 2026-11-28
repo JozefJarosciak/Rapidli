@@ -543,7 +543,8 @@ check("... and stop_all ends it", cancel.is_set())
 R.GATE.plain_exit(cancel)
 check("... and the engine is free again after it", not R.GATE.locked())
 
-# a weight type the engine does not read (PrismML's PTQ1_0, type 143): refused with the reason, before the engine stops
+# a weight type the engine does not read (PrismML's PQ2_0, type 142): refused with the reason, before the engine stops;
+# their PTQ1_0 (143) is read since 28 Nov
 import struct, models as MD   # noqa: E402
 
 
@@ -558,19 +559,21 @@ def tiny_gguf(path, types):
 
 
 with tempfile.TemporaryDirectory() as td:
-    good, odd = os.path.join(td, "M-Q2_0.gguf"), os.path.join(td, "M-PTQ1_0.gguf")
+    good, odd, ptq = os.path.join(td, "M-Q2_0.gguf"), os.path.join(td, "M-PQ2_0.gguf"), os.path.join(td, "M-PTQ1_0.gguf")
     tiny_gguf(good, [1, 41])
-    tiny_gguf(odd, [1, 143])
+    tiny_gguf(odd, [1, 142])
+    tiny_gguf(ptq, [1, 143])
     check("a model's weight types are read: none foreign", MD.foreign_types(good) == [])
-    check("... PTQ1_0's type 143 is", MD.foreign_types(odd) == [143], MD.foreign_types(odd))
+    check("... PQ2_0's type 142 is", MD.foreign_types(odd) == [142], MD.foreign_types(odd))
+    check("... PTQ1_0's type 143 is read now", MD.foreign_types(ptq) == [], MD.foreign_types(ptq))
     keep_models, keep_state = R.STATE["models"], {k: R.STATE.get(k) for k in ("status", "model", "message", "load")}
-    mo = {"id": "r:M-PTQ1_0", "file": "M-PTQ1_0.gguf", "repo": "r", "path": odd, "foreign": [143], "chat": True, "bytes": 1}
+    mo = {"id": "r:M-PQ2_0", "file": "M-PQ2_0.gguf", "repo": "r", "path": odd, "foreign": [142], "chat": True, "bytes": 1}
     mg = {"id": "r:M-Q2_0", "file": "M-Q2_0.gguf", "repo": "r", "path": good, "foreign": [], "chat": True, "bytes": 1}
     R.STATE["models"] = [mo, mg]
     try:
         why = R.cannot_load(mo)
         check("a model in a type the engine cannot read is refused with the type and what loads instead",
-              why and "PTQ1_0" in why and "M-Q2_0" in why, why)
+              why and "PQ2_0" in why and "M-Q2_0" in why, why)
         check("... one it reads is not", R.cannot_load(mg) is None)
         stopped = []
         keep_stop = R.eng.stop
@@ -588,18 +591,18 @@ with tempfile.TemporaryDirectory() as td:
 # Get models: files the engine cannot read are not listed, and their download is refused
 import downloads as DL   # noqa: E402
 
-check("PrismML's PTQ1_0 and PQ2_0 are known by their names", DL.not_read("Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf") == "PTQ1_0"
-      and DL.not_read("Ternary-Bonsai-2.5-27B-PQ2_0.gguf") == "PQ2_0")
-check("... the usual quantizations are not", not any(DL.not_read(f"M-{q}.gguf") for q in ("Q2_0", "Q4_K_M", "IQ2_XXS", "Q8_0", "BF16", "TQ1_0", "UD-Q4_K_XL")))
+check("PrismML's PQ2_0 and PQ1_0 are known by their names", DL.not_read("Ternary-Bonsai-2.5-27B-PQ2_0.gguf") == "PQ2_0"
+      and DL.not_read("M-PQ1_0.gguf") == "PQ1_0")
+check("... the usual quantizations and PTQ1_0 are not", not any(DL.not_read(f"M-{q}.gguf") for q in ("Q2_0", "Q4_K_M", "IQ2_XXS", "Q8_0", "BF16", "TQ1_0", "UD-Q4_K_XL", "PTQ1_0-mtp")))
 keep_unread = DL.unreadable
 DL.unreadable = lambda repo, file, token="": ["type 150"] if "odd" in file else []
 try:
     try:
-        DL.start("o/r", "M-PTQ1_0.gguf", tempfile.gettempdir())
+        DL.start("o/r", "M-PQ2_0.gguf", tempfile.gettempdir())
         refused = ""
     except ValueError as e:
         refused = str(e)
-    check("a download of a PTQ1_0 file is refused with the reason", "PTQ1_0" in refused and "cannot read" in refused, refused)
+    check("a download of a PQ2_0 file is refused with the reason", "PQ2_0" in refused and "cannot read" in refused, refused)
     try:
         DL.start("o/r", "M-odd-Q4_0.gguf", tempfile.gettempdir())
         refused = ""

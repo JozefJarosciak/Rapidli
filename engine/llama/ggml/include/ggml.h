@@ -269,7 +269,8 @@ extern "C" {
         GGML_TYPE_IQ1_XS   = 64, // 1.4375 bpw, 1024-entry grid
         GGML_TYPE_IQ1_XXS  = 65, // 1.3125 bpw,  512-entry grid
         GGML_TYPE_IQ1_XXXS = 66, // 1.1875 bpw,  256-entry grid
-        GGML_TYPE_COUNT   = 67,
+        GGML_TYPE_PTQ1_0   = 143, // RAPIDLI-PTQ1: PrismML's ternary, group 128 (the id its files store)
+        GGML_TYPE_COUNT   = 144,
         GGML_TYPE_F8_E4M3 = 43,
     };
 
@@ -332,6 +333,7 @@ extern "C" {
         GGML_FTYPE_MOSTLY_IQ1_XS   = 40, // except 1d tensors
         GGML_FTYPE_MOSTLY_IQ1_XXS  = 41, // except 1d tensors
         GGML_FTYPE_MOSTLY_IQ1_XXXS = 42, // except 1d tensors
+        GGML_FTYPE_MOSTLY_PTQ1_0   = 129, // except 1d tensors (PrismML's value)
         GGML_FTYPE_MOSTLY_F8_E4M3 = 29, // except 1d tensors
     };
 
