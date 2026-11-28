@@ -442,7 +442,22 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .chip .badge { width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font-size: 10.5px; font-weight: 700; display: grid; place-items: center; flex: none; }
 /* speech input: the microphone; while it listens it turns red, a ring breathes with the voice (--lvl, 0..1) and the
    message box takes the same colour */
-.chip.mic { width: 36px; height: 36px; padding: 0; justify-content: center; border-radius: 50%; position: relative; margin-left: 6px; }
+.chip.mic { width: 34px; height: 34px; padding: 0; justify-content: center; border-radius: 50%; position: relative; margin-left: 2px; }
+/* the bar never runs out of the message box: the model's name gives way first (it ends in "…"), the rest keep their size */
+.composer .row > * { flex-shrink: 0; }
+.composer .row > #modelbtn { flex-shrink: 1; min-width: 0; }
+/* a narrower message box (side panels open, a small window): the choices keep their icons and lose their words, which
+   stay in their tooltips; the model's name shortens */
+.composer { container-type: inline-size; }
+@container (max-width: 800px) {
+  #thinkbtn .lbl, #sizebtn .lbl, #visbtn .lbl { display: none; }
+  #thinkbtn, #sizebtn, #visbtn { padding: 6px 8px; }
+}
+@container (max-width: 600px) {
+  #searchbtn .lbl { display: none; }
+  #searchbtn { padding: 6px 8px; }
+}
+@container (max-width: 440px) { #modelbtn .lbl { display: none; } #modelbtn { padding: 6px 8px; } }
 .chip.mic svg { width: 18px; height: 18px; }
 .chip.mic.on { color: #fff; background: var(--bad); }
 .chip.mic.on:hover:not(:disabled) { background: #f48e8e; color: #fff; }
