@@ -12,6 +12,8 @@ The app only: the engine downloads are those of 0.9.3 (an engine from 0.9.3 need
   (a red ring on it meanwhile), so the next question can be said straight away. Saying "stop recording" (or "stop",
   "zastav nahrávanie", "Aufnahme stoppen") stops listening without sending; clicking the microphone, Esc, a typed
   message, another chat, a stopped answer or 30 s of silence end it too.
+- Without the speech packages, the note and its "Copy the command" button give the command for the system Rapidli runs
+  on (`python3 -m pip …` on Linux; it was the Windows `py -m pip …` everywhere).
 
 ## 0.9.3: speak instead of typing, PTQ1_0, the picture reader on the processor (28 Nov 2026)
 

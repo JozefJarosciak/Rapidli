@@ -4547,7 +4547,7 @@ async function micStart() {
     return toast("The microphone works when Rapidli is opened as http://127.0.0.1:" + location.port + " or localhost");
   let st;
   try { st = await api("/api/listen/warm", {}); } catch (e) { return toast("Speech input: " + e.message); }
-  if (!st.available) return toast(st.why, { label: "Copy the command", run: () => navigator.clipboard.writeText("py -m pip install onnx-asr onnxruntime").then(() => toast("Copied: run it, then restart Rapidli")) });
+  if (!st.available) return toast(st.why, { label: "Copy the command", run: () => navigator.clipboard.writeText(st.install || "python3 -m pip install onnx-asr onnxruntime").then(() => toast("Copied: run it, then restart Rapidli")) });
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
   catch (e) { return toast(e.name === "NotAllowedError" ? "The browser did not allow the microphone: allow it in the site settings (the icon left of the address)" : "No microphone could be opened: " + e.message); }

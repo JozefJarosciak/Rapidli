@@ -7,6 +7,7 @@ i9-14900KF (28 Nov). The model (0.67 GB) comes from Hugging Face the first time,
 another program already uses it, it is already there.
 
 Without onnx-asr and onnxruntime (pip install onnx-asr onnxruntime) speech input is off and says so."""
+import os
 import re
 import threading
 import time
@@ -19,6 +20,8 @@ RATE = 16000
 MAX_S = 60                 # the most one piece may hold (the page cuts at pauses, and at 25 s without one)
 THREADS = 8                # of the processor's; the engine's picture reader may want 16 at the same time
 IDLE_S = 20 * 60           # unused this long, the model (about 1 GB of the PC's memory) is let go
+# how to install the packages on this system (Windows' Python launcher, python3 elsewhere)
+INSTALL = ("py" if os.name == "nt" else "python3") + " -m pip install onnx-asr onnxruntime"
 
 _lock = threading.Lock()   # one recognition at a time (the model is not shared between threads)
 _load_lock = threading.Lock()
@@ -35,12 +38,13 @@ def available():
         import onnxruntime  # noqa: F401
         return ""
     except ImportError:
-        return "Speech input needs two Python packages: py -m pip install onnx-asr onnxruntime (then restart Rapidli)"
+        return f"Speech input needs two Python packages: {INSTALL} (then restart Rapidli)"
 
 
 def status():
     why = available()
-    return {"available": not why, "state": "off" if why else STATE["state"], "why": why or STATE["why"], "model": NAME}
+    return {"available": not why, "state": "off" if why else STATE["state"], "why": why or STATE["why"], "model": NAME,
+            "install": INSTALL}
 
 
 def _path():

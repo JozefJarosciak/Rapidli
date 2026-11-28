@@ -726,7 +726,9 @@ check("... under a tenth of a second is nothing (no model needed)", L.transcribe
 _keep_av = L.available
 L.available = lambda: "Speech input needs two Python packages"
 check("... without its packages it says so and does not load", L.status() == {"available": False, "state": "off",
-      "why": "Speech input needs two Python packages", "model": L.NAME} and L.warm()["available"] is False)
+      "why": "Speech input needs two Python packages", "model": L.NAME, "install": L.INSTALL} and L.warm()["available"] is False)
+check("... with the install command of this system", L.INSTALL.startswith("py " if os.name == "nt" else "python3 ")
+      and L.INSTALL.endswith("pip install onnx-asr onnxruntime"), L.INSTALL)
 try:
     L.transcribe(b"\0\0" * L.RATE)
     said = ""
