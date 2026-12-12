@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased: Qwen4
+
+Needs a new engine (`llama.dll` and `rapidli-engine.exe` rebuilt from this source; the 0.9.3 engine downloads stop on
+Qwen4's tokenizer).
+
+- **Qwen4-35B-A3B loads** (unsloth/Qwen4-35B-A3B-GGUF, the architecture of Qwen3.8-Flash-Next with an MTP head). The
+  engine reads its tokenizer ("unknown pre-tokenizer type: 'qwen4'" before), drafts with its MTP head (the head reads a
+  hidden state four times as wide as the model's: the first drafted pass stopped the engine) and writes its thinking
+  markers as text (they are control tokens in Qwen4: thoughts ran on into the answer).
+- **Qwen4's own chat format**: a turn naming the reasoning effort opens every prompt (off, low, high, xhigh: the page's
+  Low, Medium and High), and an answer without thinking opens with the empty block as Qwen4 writes it.
+- **The n-gram table is read ahead** for a model whose weights are all on the card too (it was only for a mixture with
+  its experts in the PC's memory). Every token reads rows of the table; from a disk that had not been read, Qwen4 wrote
+  10 to 23 tok/s on one lane and a first prompt took 23 s. With the file in Windows' cache: 117 tok/s on a lane, 129
+  drafted, with or without thinking (RTX 4090, UD-Q3_K_XL). The first load reads 10.7 GB once (91 s from a disk that
+  gives 121 MB/s, 2 s when Windows still has it).
+- **A card the model nearly fills**: whether a mixture stays whole on the card is decided against what the card has
+  beside other programs, with its projector counted (whole is faster when it fits: 129 and 117 tok/s against 98 and 51
+  with the experts in the PC's memory); a vision projector the card has no room for runs on the processor without
+  being asked to; the probe keeps 8 parked conversations when the card does not hold 80 with their recurrent state
+  (18.6 MB each on a 35B), tries again with 8 before it gives up drafting, and a kept fit starts with the same; lanes
+  are taken back by what they really cost. Qwen4 Q3_K_XL on 24 GB: 39 lanes, 32k of conversation context, 1,656 tok/s
+  together, loaded from its kept fit in 23 s.
+- A vision projector kept one folder above a quantization's own folder is found (`UD-Q3_K_XL/…gguf` with
+  `mmproj-F16.gguf` beside the folder).
+
 ## 0.9.4: hands-free by voice (28 Nov 2026)
 
 The app only: the engine downloads are those of 0.9.3 (an engine from 0.9.3 needs no change).

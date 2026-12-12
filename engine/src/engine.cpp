@@ -404,8 +404,17 @@ struct Engine {
 
     std::string piece(llama_token t) const {
         char buf[256];
-        const int n = llama_token_to_piece(vocab, t, buf, sizeof(buf), 0, false);
-        return n > 0 ? std::string(buf, n) : std::string();
+        int n = llama_token_to_piece(vocab, t, buf, sizeof(buf), 0, false);
+        if (n <= 0) {
+            // Qwen4 keeps its thinking markers as control tokens, which have no text here: its thoughts ran on into
+            // the answer ("17 * 23 = 391.391") and "</think>" as a stop was never found (12 Dec). These two are
+            // written as text, as Qwen 3.x's ordinary tokens of the same names are; other control tokens stay unseen.
+            n = llama_token_to_piece(vocab, t, buf, sizeof(buf), 0, true);
+            if (n <= 0) { return std::string(); }
+            const std::string sp(buf, n);
+            return (sp == "</think>" || sp == "<think>") ? sp : std::string();
+        }
+        return std::string(buf, n);
     }
 
     std::vector<llama_token> tokenize(const std::string & s) const {
@@ -1022,7 +1031,10 @@ int main(int argc, char ** argv) {
         spec.n_draft  = n_spec;
         spec.n_lookup = n_lookup;
         spec.n_batch  = std::max(spec_batch, 1 + std::max(n_spec, n_lookup));
-        spec.n_embd   = llama_model_n_embd(eng.model);
+        // (the width of the hidden state the MTP head reads: the model's output width, which is n_embd for Qwen 3.x and
+        // n_embd x 4 hyper-connection streams for Qwen4 - with n_embd the state was refused and the first drafted pass
+        // stopped on "this graph requires a state embedding", 12 Dec)
+        spec.n_embd   = llama_model_n_embd_out(eng.model);
         spec.n_vocab  = llama_vocab_n_tokens(eng.vocab);
         llama_context_params sp = llama_context_default_params();
         // the full model can take back as many tokens as the longest draft (a snapshot of its recurrent state per token)

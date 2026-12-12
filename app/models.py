@@ -430,11 +430,17 @@ def scan(refresh=False):
 def projectors(path):
     """The vision projectors (mmproj-*.gguf) in the model's folder, the preferred one first: 16-bit, then 8-bit, then 32-bit."""
     d = os.path.dirname(path)
+    look = lambda d: [f for f in os.listdir(d) if f.lower().endswith(".gguf") and "mmproj" in f.lower()]
     try:
-        cands = [f for f in os.listdir(d) if f.lower().endswith(".gguf") and "mmproj" in f.lower()]
+        cands = look(d)
+        # a repository that keeps each quantization in a folder named after it and one projector for all of them above
+        # (unsloth/Qwen4-35B-A3B-GGUF: UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf, mmproj-F16.gguf)
+        if not cands and len(os.path.basename(d)) >= 4 and os.path.basename(d).lower() in os.path.basename(path).lower():
+            d = os.path.dirname(d)
+            cands = look(d)
     except OSError:
         return []
-    rank = lambda f: (0 if re.search(r"f16|bf16", f, re.I) else 1 if re.search(r"q8", f, re.I) else 2 if re.search(r"f32", f, re.I) else 3, f)
+    rank =lambda f: (0 if re.search(r"f16|bf16", f, re.I) else 1 if re.search(r"q8", f, re.I) else 2 if re.search(r"f32", f, re.I) else 3, f)
     return [os.path.join(d, f) for f in sorted(cands, key=rank)]
 
 

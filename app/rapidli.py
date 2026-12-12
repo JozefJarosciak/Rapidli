@@ -776,6 +776,10 @@ def load_model(m, fresh=False, why=None, opts="keep", lanes_try=None):
                 how = dict(mtp=bool(m.get("mtp")) and opts.get("drafting", es.get("drafting", True)), ctx_extra=opts.get("context") or ctx_setting(m),
                            mmproj=mmproj, margin=int(opts.get("margin_mb") or es.get("margin_mb") or 1200),
                            mmproj_cpu=bool(mmproj) and bool(opts.get("vision_cpu", es.get("vision_cpu", False))))
+                # a projector the card has no room for next to the model runs on the processor (nobody chose where)
+                if mmproj and not how["mmproj_cpu"] and "vision_cpu" not in opts and fit.projector_on_cpu(m["path"], mmproj, STATE["engine_port"]):
+                    how["mmproj_cpu"] = True
+                    print(time.strftime("%H:%M:%S"), "load: the card has no room for the vision projector next to this model: it runs on the processor (a picture takes seconds)", flush=True)
                 # the progress bar: the time this load is expected to take, adjusted when fit() has to do more
                 key, gb = fit.fit_key(m["path"], **how, lanes_max=lanes_max), m["bytes"] / 2**30
                 mode = "fixed" if lanes_fixed else "cached" if fit.reuses(key, fresh) or (lanes_try and fit.reuses(key)) else "fit"

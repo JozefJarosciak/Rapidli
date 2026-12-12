@@ -30,14 +30,14 @@ import fan as F
 class Doc:
     """Text in the model's own chat format, built message by message. The last message stays open (its end is not
     written yet), so that text appended to a context goes into it; `reply()` closes it and opens the model's turn.
-    kind: "chatml" (Qwen, Bonsai), "gemma4", "inkling" (fan.template_of); think: the template has a think block."""
+    kind: "chatml" (Qwen, Bonsai), "qwen4", "gemma4", "inkling" (fan.template_of); think: the template has a think block."""
 
     def __init__(self, kind=None, think=None):
         self.kind = kind or F.TPL.get("kind", "chatml")
         self.think = F.TPL.get("think", True) if think is None else think
         self.text = ""            # what has been written, without the open message's end
         self.close = ""           # the open message's end
-        self.effort = False       # Inkling: its "thinking effort 0" system message is in
+        self.effort = False       # Inkling: its "thinking effort 0" system message is in; Qwen4: its effort turn is
 
     def state(self):
         return {"kind": self.kind, "think": self.think, "text": self.text, "close": self.close, "effort": self.effort}
@@ -64,6 +64,9 @@ class Doc:
         if self.kind == "inkling" and not self.effort and role != "system":
             out += F.INK_EFFORT              # (after the system message, before the first other one: thinking off)
             self.effort = True
+        if self.kind == "qwen4" and not self.effort:
+            out += F.Q4_OFF                  # (Qwen4's template opens with its effort turn, before every message)
+            self.effort = True
         op, cl = self._open(role)
         out += op + str(content or "")
         self.close = cl
@@ -80,10 +83,14 @@ class Doc:
         out = self.close
         if self.kind == "inkling" and not self.effort:
             out += F.INK_EFFORT
+        if self.kind == "qwen4" and not self.effort:
+            out += F.Q4_OFF
         if self.kind == "gemma4":
             out += "<|turn>model\n"
         elif self.kind == "inkling":
             out += "<|message_model|><|content_text|>"
+        elif self.kind == "qwen4":           # (the empty block as its template writes it, the answer right after it)
+            out += "<|im_start|>assistant\n<think></think>"
         else:
             out += "<|im_start|>assistant\n" + ("<think>\n\n</think>\n\n" if self.think else "")
         return out + prefill

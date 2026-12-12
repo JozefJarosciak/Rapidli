@@ -90,12 +90,19 @@ TAIL_GAP = "\n\n"                    # the lane's own first text after CHAT_TAIL
 # Inkling 2: every message is <|message_ROLE|><|content_text|>...<|end_message|>; the thinking effort is a system
 # message before the first user one ("0": no thinking); an answer ends with <|content_model_end_sampling|>
 INK_EFFORT = "<|message_system|><|content_text|>Thinking effort level: 0<|end_message|>"
+# Qwen4 (kind "qwen4"): ChatML whose template always opens with a system turn naming the reasoning effort (off, low,
+# high, xhigh), before the conversation's own system turn; an answer without thinking opens with an empty block written
+# "<think></think>" (Qwen 3.x: "<think>\n\n</think>"), a thinking one with "<think>"
+Q4_EFFORT = "<|im_start|>system\nReasoning effort is set to {}.<|im_end|>\n"
+Q4_OFF = Q4_EFFORT.format("off")
+Q4_LEVEL = {"low": "low", "medium": "high", "high": "xhigh", "on": "high"}     # the page's thinking levels as Qwen4's efforts
 
 
 def set_template(kind="chatml", think=True):
     """The chat format of the model in the engine: "chatml" (Qwen, Bonsai; think = the template has a think block,
-    which is left empty), "gemma4" (<|turn>user ... <turn|>) or "inkling" (Inkling 2: <|message_user|> ...,
-    the answer opened as text, so it is written without thinking)."""
+    which is left empty), "qwen4" (ChatML with Qwen4's effort turn and its empty think block), "gemma4"
+    (<|turn>user ... <turn|>) or "inkling" (Inkling 2: <|message_user|> ..., the answer opened as text, so it is
+    written without thinking)."""
     global CHAT_TAIL, USER_OPEN, TURN_END, MODEL_END, TAIL_GAP
     TPL.update(kind=kind, think=think)
     if kind == "gemma4":
@@ -108,7 +115,7 @@ def set_template(kind="chatml", think=True):
         MODEL_END, TAIL_GAP = "<|end_message|><|content_model_end_sampling|>", ""
     else:
         USER_OPEN, TURN_END = "<|im_start|>user\n", "<|im_end|>\n"
-        CHAT_TAIL = "<|im_end|>\n<|im_start|>assistant" + ("\n<think>\n\n</think>" if think else "")
+        CHAT_TAIL = "<|im_end|>\n<|im_start|>assistant" + ("\n<think></think>" if kind == "qwen4" else "\n<think>\n\n</think>" if think else "")
         MODEL_END, TAIL_GAP = "\n" + TURN_END, "\n\n"
 
 
@@ -119,6 +126,8 @@ def template_of(chat_template):
         return "gemma4", False
     if "<|message_user|>" in t and "<|content_text|>" in t:
         return "inkling", False
+    if "<|im_start|>" in t and re.search(r"Reasoning effort is set to '\s*\+\s*effort", t):
+        return "qwen4", True
     return "chatml", "<think>" in t
 
 
@@ -152,7 +161,7 @@ def chat_head(system):
         return "<|turn>system\n" + system + "<turn|>\n<|turn>user\n"
     if TPL["kind"] == "inkling":
         return "<|message_system|><|content_text|>" + system + "<|end_message|>" + INK_EFFORT + USER_OPEN
-    return "<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n"
+    return (Q4_OFF if TPL["kind"] == "qwen4" else "") + "<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n"
 
 
 LONG_HISTORY = 6000                       # characters (~1,500 tokens): beyond it short answers stay inside the parked conversation
@@ -176,15 +185,17 @@ def has_images(text):
     return bool(IMG_RE.search(text or ""))
 
 
-def system_block(text):
-    """A system turn (the user's standing instructions for a plain answer)."""
+def system_block(text, effort="off"):
+    """A system turn (the user's standing instructions for a plain answer). effort: Qwen4's reasoning effort, named in
+    a turn of its own before it."""
     if TPL["kind"] == "inkling":             # (the effort line always: without it the model thinks, at 0.9)
         return ("<|message_system|><|content_text|>" + text + "<|end_message|>" if text else "") + INK_EFFORT
+    head = Q4_EFFORT.format(effort) if TPL["kind"] == "qwen4" else ""
     if not text:
-        return ""
+        return head
     if TPL["kind"] == "gemma4":
         return "<|turn>system\n" + text + "<turn|>\n"
-    return "<|im_start|>system\n" + text + "<|im_end|>\n"
+    return head + "<|im_start|>system\n" + text + "<|im_end|>\n"
 
 
 def history_text(history):
@@ -2108,8 +2119,9 @@ class Fan:
             # question, and the answer after the thoughts is the layout's direct answer. Read again, a long
             # conversation cost every thinking answer seconds (32 s for one turn of an 11-turn chat, 18 Nov).
             prev = history_text(history[:-2]) if len(history) >= 2 else ""
-            note = REASONING.get(level, "")
-            opener, close, after = "<think>\n", "</think>", "\n\nDIRECT\n"
+            q4 = TPL["kind"] == "qwen4"
+            note = f"Reasoning effort is set to {Q4_LEVEL.get(level, 'high')}." if q4 else REASONING.get(level, "")
+            opener, close, after = "<think>" if q4 else "<think>\n", "</think>", "\n\nDIRECT\n"
             cached = chat_head(LAYOUT_FLAT + self._extra()) + hist
             if (self.drafting(question, hist) and not temperature and not has_images(hist)
                     and len(cached) / 3.2 + 600 < SPEC_CTX):
@@ -2128,9 +2140,13 @@ class Fan:
             conv = self.conversation(LAYOUT_FLAT + self._extra(), hist, prev)
             s = self.read_into(conv, question + (f"\n\n({note})" if note else "") + TURN_END + "<|im_start|>assistant\n")
         else:                                  # Qwen: the effort's instructions in the system turn, the thoughts in <think>
-            sys_text = "\n\n".join(x for x in (REASONING.get(level, ""), self.instructions) if x)
-            prefix = system_block(sys_text) + USER_OPEN + hist + question + TURN_END + "<|im_start|>assistant\n"
-            opener, close, after = "<think>\n", "</think>", "\n\n"
+            if TPL["kind"] == "qwen4":           # (its own effort turn, and the block opened as its template opens it)
+                prefix = system_block(self.instructions, Q4_LEVEL.get(level, "high")) + USER_OPEN + hist + question + TURN_END + "<|im_start|>assistant\n"
+                opener, close, after = "<think>", "</think>", "\n\n"
+            else:
+                sys_text = "\n\n".join(x for x in (REASONING.get(level, ""), self.instructions) if x)
+                prefix = system_block(sys_text) + USER_OPEN + hist + question + TURN_END + "<|im_start|>assistant\n"
+                opener, close, after = "<think>\n", "</think>", "\n\n"
             if self.drafting(question, hist) and not temperature:
                 # drafted by the model's MTP head, as a one-lane answer is (an ordinary lane thought at ~55 tok/s)
                 try:

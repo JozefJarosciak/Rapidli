@@ -262,27 +262,84 @@ MOE_SPEC_CPU_SHARE = float(os.environ.get("RAPIDLI_MOE_SPEC_CPU_SHARE", "0"))
 MOE_CHUNK = int(os.environ.get("RAPIDLI_MOE_CHUNK", "1024"))         # prompt tokens a pass: 411 tok/s at 1,024, 196 at 320
 
 
-def moe_split(path, margin=1200):
+MOE_WHOLE_MB = int(os.environ.get("RAPIDLI_MOE_WHOLE_MB", "2000"))   # what a model kept whole on the card needs beside its weights
+
+
+def moe_split(path, margin=1200, mmproj=None, port=None):
     """{"experts", "table", "rest"} in bytes when `path` is a mixture of experts that does not fit the card whole (its
-    experts then stay in the PC's memory), else None."""
+    experts then stay in the PC's memory), else None.
+    Whole means: the weights, the vision projector loaded with them (mmproj, a file on the card) and MOE_WHOLE_MB (the
+    contexts of the smallest fit: 8 lanes, the conversation and the drafting context took 1.85 GB with Qwen4-35B-A3B)
+    in what the card has beside other programs (port: the engine running now, whose own memory comes free); before,
+    the card's whole size was counted, whatever other programs held. Whole is the faster way whenever it fits:
+    Qwen4-35B-A3B Q3_K_XL (18.2 GB of weights) wrote a drafted answer at 129 tok/s and a lane at 117 whole, 98 and 51
+    with its experts in the PC's memory and 14 GB of them cached on the card, 12 Dec.
+    RAPIDLI_MOE_SPLIT=1 / 0: always / never."""
     import models
     sp = models.split_bytes(path)
     if not sp or not sp["experts"]:
         return None
+    force = os.environ.get("RAPIDLI_MOE_SPLIT", "")
+    if force in ("0", "1"):
+        return sp if force == "1" else None
     used, total = card()
+    ours = 0
+    try:
+        pid = eng.pid(port) if port else None
+        ours = next((x["mb"] for x in plat.gpu_programs(0) if x["pid"] == pid), 0) if pid else 0
+    except Exception:
+        pass
+    others = max(0, used - ours)
     whole_mb = (sp["experts"] + sp["rest"]) / 2**20       # (an n-gram table always stays in the PC's memory, see below)
-    return sp if whole_mb + margin + 2048 > total else None
+    try:
+        whole_mb += os.path.getsize(mmproj) / 2**20 if mmproj else 0
+    except OSError:
+        pass
+    return sp if whole_mb + MOE_WHOLE_MB > total - others else None
+
+
+# the card's room a model with its projector needs beside the weights and the projector's file: the contexts, the lanes,
+# the projector's own buffers and the margin (Qwen4-35B-A3B: the engine held 20.0 GB without its projector and 23.6 GB
+# with it, of which 17.7 GB weights and 0.86 GB the projector's file)
+PROJ_ROOM_MB = int(os.environ.get("RAPIDLI_PROJ_ROOM_MB", "5500"))
+
+
+def projector_on_cpu(path, mmproj, port=None):
+    """True when the card has no room for the vision projector next to the model: the projector then runs on the
+    processor (a picture takes seconds instead of half a second, the answers keep their speed). The weights on the
+    card, the projector and PROJ_ROOM_MB (contexts, lanes, the margin) against what the card has beside other programs.
+    Qwen4-35B-A3B Q3_K_XL (18.2 GB) with its 0.9 GB projector left 0.5 GB of a 24 GB card, Windows moved the desktop's
+    2 GB off it, and drafting by the MTP head read in 10-17 s and was left off (129 tok/s without the projector), 12 Dec."""
+    try:
+        import models
+        sp = models.split_bytes(path)
+        weights = (sp["experts"] + sp["rest"]) if sp else os.path.getsize(path)      # (an n-gram table stays in the file)
+        used, total = card()
+        pid = eng.pid(port) if port else None
+        ours = next((x["mb"] for x in plat.gpu_programs(0) if x["pid"] == pid), 0) if pid else 0
+        return weights / 2**20 + os.path.getsize(mmproj) / 2**20 + PROJ_ROOM_MB > total - max(0, used - ours)
+    except Exception:
+        return False
 
 
 MOE_SPARE_MB = int(os.environ.get("RAPIDLI_MOE_SPARE_MB", "6144"))   # the PC's memory left for everything else after a read-ahead
 
 
-def prefetch_experts(path, sp, say, limit=300):
+def prefetch_experts(path, sp, say, limit=300, kinds=None):
     """Reads the routed experts of `path` from the disk in order (16 MB at a time, nothing kept) so that Windows has them
-    in its cache before the engine maps them. Skipped when the PC's memory has no room for them. -> seconds, or None"""
+    in its cache before the engine maps them. Skipped when the PC's memory has no room for them. -> seconds, or None
+    kinds: only these (("table",): the n-gram table of a model whose weights are all on the card)."""
     import models
     import plat
     r = plat.ram()
+    if kinds:
+        need_mb = sum(sp.get(k, 0) for k in kinds) / 2**20
+        what = "table" if tuple(kinds) == ("table",) else "experts"
+        if not r or r["free_mb"] < need_mb + MOE_SPARE_MB:
+            say(f"the {what} is not read ahead: the PC's memory has {r['free_mb'] / 1024:.0f} GB free for {need_mb / 1024:.0f} GB" if r else
+                f"the {what} is not read ahead: the PC's memory could not be read")
+            return None
+        return _read_ahead(models.expert_ranges(path, tuple(kinds)), what, say, limit)
     need_mb = sp["experts"] / 2**20
     # (the model's own pages in Windows' cache count as free memory, and reading them again costs little: a reload with
     # 26 GB free for 32 GB of experts, most of them cached, skipped the read-ahead it did not need to, 21 Nov)
@@ -295,11 +352,15 @@ def prefetch_experts(path, sp, say, limit=300):
     # what it has cached as free and the table would push out the experts just read. 64 GB: the experts; 128 GB: both)
     table_mb = sp.get("table", 0) / 2**20
     kinds = ("experts", "table") if table_mb and r["free_mb"] >= need_mb + table_mb + MOE_SPARE_MB else ("experts",)
-    ranges = models.expert_ranges(path, kinds)
+    return _read_ahead(models.expert_ranges(path, kinds), "experts and the table" if "table" in kinds else "experts", say, limit)
+
+
+def _read_ahead(ranges, what, say, limit=300):
+    """prefetch_experts' reading: ranges = [(file, offset, bytes)], what = their name in the messages."""
     if not ranges:
         return None
     t0, done, total, last = time.time(), 0, sum(n for _, _, n in ranges), 0.0
-    say(f"reading the {'experts and the table' if 'table' in kinds else 'experts'} ahead ({total / 2**30:.1f} GB)")
+    say(f"reading the {what} ahead ({total / 2**30:.1f} GB)")
     buf = bytearray(16 * 2**20)
     try:
         for p, a, n in ranges:
@@ -315,15 +376,15 @@ def prefetch_experts(path, sp, say, limit=300):
                     if time.time() - last > 2:
                         last = time.time()
                         el = last - t0
-                        say(f"reading the experts ahead: {done / 2**30:.1f} of {total / 2**30:.1f} GB, {done / 2**20 / max(0.1, el):.0f} MB/s")
+                        say(f"reading the {what} ahead: {done / 2**30:.1f} of {total / 2**30:.1f} GB, {done / 2**20 / max(0.1, el):.0f} MB/s")
                     if time.time() - t0 > limit:
-                        say(f"reading the experts ahead stopped after {limit} s ({done / 2**30:.1f} GB)")
+                        say(f"reading the {what} ahead stopped after {limit} s ({done / 2**30:.1f} GB)")
                         return None
     except OSError as e:
-        say(f"reading the experts ahead failed: {str(e)[:80]}")
+        say(f"reading the {what} ahead failed: {str(e)[:80]}")
         return None
     el = time.time() - t0
-    say(f"the experts read ahead: {total / 2**30:.1f} GB in {el:.0f} s")
+    say(f"the {what} read ahead: {total / 2**30:.1f} GB in {el:.0f} s")
     return el
 
 
@@ -525,6 +586,33 @@ def kv_cell_mb(path):
     return layers * kv * (k_len + v_len) * 2 / 2**20
 
 
+def rs_seq_mb(path, state=8):
+    """MiB of recurrent state one sequence (a lane or a parked state) keeps, from the model's header: in each
+    gated-delta-net layer heads x state_size x (2 x state_size + 8) numbers of `state` bits, and about a fifth more for
+    the convolution's history. Qwen4-35B-A3B (30 such layers, 16 heads, 128): 18.6 MB with the 8-bit state, as the
+    engine reports it (1,633.5 MB for 88 sequences); a 27B (48 layers, 24 heads): 44.5 against 42.8.
+    0 for a model without such layers."""
+    try:
+        import models
+        m = models.header(path, want_template=False)
+        arch = str(m.get("general.architecture", ""))
+        a = lambda k, d=None: m.get(f"{arch}.{k}", d)
+        size = int(a("ssm.state_size", 0) or 0)
+        if not size:
+            return 0.0
+        rec, n, every = a("attention.recurrent_layers"), int(a("block_count", 0) or 0), int(a("full_attention_interval", 0) or 0)
+        n -= int(a("nextn_predict_layers", 0) or 0)
+        layers = sum(1 for x in rec[:n] if x) if isinstance(rec, list) and rec else (n - n // every if every > 1 else n)
+        heads = a("attention.head_count", 0)
+        heads = max(heads) if isinstance(heads, list) and heads else int(heads or 0)
+        return layers * heads * size * (2 * size + 8) * (max(8, int(state or 8)) / 8) * 1.2 / 2**20
+    except Exception:
+        return 0.0
+
+
+PROBE_BUFFERS_MB = 2560    # the engine's working buffers next to the weights and the caches (see probe_budget)
+
+
 def probe_budget(path, common, margin, mmproj=None, lanes=8):
     """What the 8-lane probe must give up to fit next to the model: {"vault", "spec_ctx", "ctx_extra"} with smaller
     values, in that order (the parked states first, down to 8; the drafting context down to 4k; the conversation
@@ -554,6 +642,25 @@ def probe_budget(path, common, margin, mmproj=None, lanes=8):
         used, total = card()
     except Exception:
         return out
+    # Every parked state also keeps the model's recurrent state (rs_seq_mb), which the cells below do not count: 80 of
+    # them are 1.5 GB on Qwen4-35B-A3B, whose 18 GB of weights leave little of a 24 GB card - its probe left 0.7 GB,
+    # the drafting context read in 12 s instead of 0.6 (drafting was left off), and once the engine did not finish
+    # starting in ten minutes (12 Dec). When the card does not hold them all with the weights (a mixture's n-gram
+    # table stays in the file), the caches and 2.5 GB of buffers (measured: 23.3 GB held, 23.7 by this count), 8 are
+    # kept, as for a mixture with its experts in the PC's memory, and the lanes get the room: with as many as just
+    # fitted (54) the card was left 0.8 GB, 0.6 GB after some answers, and an answer stood still.
+    seq = rs_seq_mb(path, common.get("state", 8))
+    if seq and vault > 8:
+        try:
+            import models
+            sp = models.split_bytes(path)
+        except Exception:
+            sp = None
+        weights = ((sp["experts"] + sp["rest"]) if sp else os.path.getsize(path)) / 2**20 + (os.path.getsize(mmproj) / 2**20 if mmproj and os.path.exists(mmproj) else 0)
+        most = int((total - used - margin - weights - (spec + ctx) * per_cell - PROBE_BUFFERS_MB) // (CTX * per_cell + seq)) - lanes
+        if most < vault:
+            vault = 8
+            out["vault"] = vault
     model_mb = os.path.getsize(path) / 2**20 + (os.path.getsize(mmproj) / 2**20 if mmproj and os.path.exists(mmproj) else 0)
     # cells the attention cache may hold: what is left after the weights, the margin and ~1.5 GB of buffers
     cells = (total - used - margin - model_mb - 1536) / per_cell
@@ -646,11 +753,25 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
     cap = (lambda n: max(8, min(int(n), int(lanes_max)))) if lanes_max else (lambda n: n)
     # a mixture of experts larger than the card: its experts in the PC's memory (fitted every time it loads: what the
     # card and the PC's memory have free decides the cache)
-    sp = moe_split(path, margin)
+    sp = moe_split(path, margin, card_proj, port)
     if sp:
         if auto:
             common["ctx_extra"] = 16384
         return fit_moe(path, sp, common, margin, port, say, note, cap(lanes_fixed or MOE_LANES) if lanes_max else lanes_fixed, key)
+    # a model with an n-gram table whose weights are all on the card (Qwen4-35B-A3B: 18 GB on the card, an 11.5 GB
+    # table that stays in the file as it is mapped): every token reads rows of the table, and from a disk that had not
+    # been read they came a page at a time - one lane wrote 10 to 23 tok/s, a first prompt took 23 s to read and the
+    # watchdog took the passes of 412 ms for a card that had filled; with the file in Windows' cache the same lane
+    # wrote 117 tok/s and a drafted answer 129 (12 Dec). Read in order once (91 s from a disk that gives 121 MB/s,
+    # seconds when Windows still has it), when the PC's memory has room for it.
+    if os.environ.get("RAPIDLI_MOE_PREFETCH", "1") == "1":
+        try:
+            import models
+            sp_all = models.split_bytes(path)
+            if sp_all and sp_all.get("table"):
+                prefetch_experts(path, sp_all, say, limit=600, kinds=("table",))
+        except Exception as e:
+            say(f"the table was not read ahead: {str(e)[:80]}")
     # 0. a model fitted before: start with its lanes and check that nothing spilled
     asked, asked_vault = dict(common), vault
     k0 = fits.get(key) or {}
@@ -671,6 +792,11 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
         # (the parked states and the drafting context as the probe cut them: a kept fit of Inkling started with 80
         # parked states again and filled the card)
         common.update({k: v for k, v in probe_budget(path, common, margin, card_proj, lanes=f0["lanes"]).items() if k != "ctx_extra"})
+        # (and as the probe's second try cut them, kept with the fit: no more than it was fitted with)
+        if f0.get("vault"):
+            common["vault"] = min(int(common.get("vault") or 8), int(f0["vault"]))
+        if f0.get("spec_ctx") and common.get("spec_ctx"):
+            common["spec_ctx"] = min(int(common["spec_ctx"]), int(f0["spec_ctx"]))
         vault = int(common.get("vault") or vault)
         say(f"starting with {f0['lanes']} lanes and {common['ctx_extra'] // 1024}k of conversation context (fitted {f0.get('at', '')})")
         eng.start(lanes=f0["lanes"], **common)
@@ -718,7 +844,7 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
     # 1. the probe
     cut = probe_budget(path, common, margin, card_proj)
     if cut:
-        say("this model's attention cache is large: " + ", ".join(
+        say("the card's room next to this model: " + ", ".join(
             {"vault": f"{cut.get('vault')} parked conversations instead of {common.get('vault')}",
              "spec_ctx": f"{cut.get('spec_ctx', 0) // 1024}k of drafting context",
              "ctx_extra": f"{cut.get('ctx_extra', 0) // 1024}k of conversation context"}[k] for k in cut))
@@ -737,6 +863,21 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
     workout(port, 8)
     base = min(pass_ms(port, 8), pass_ms(port, 8))
     sbase = spec_s(port)
+    if sbase and sbase > SPEC_SPILL_S and (int(common.get("vault") or 0) > 8 or int(common.get("spec_ctx") or 0) > 4096):
+        # the probe filled the card: first with 8 parked states and 4k of drafting context, before drafting is given
+        # up. Every parked state keeps the model's recurrent state and working buffers besides its attention cells
+        # (probe_budget counts only those): 80 of them took 1.5 GB of state on Qwen4-35B-A3B (18 GB of weights), the
+        # probe left 0.7 GB of the card, the drafting context read in 12 s instead of 0.6 and drafting - 129 tok/s
+        # instead of a lane's 117, and much more on text it can copy - was left off, 12 Dec
+        say(f"the drafting context reads in {sbase:.1f} s instead of under a second: the probe again with 8 parked conversations and 4k of drafting context")
+        common.update(vault=min(8, int(common.get("vault") or 8)), **({"spec_ctx": 4096} if common.get("spec_ctx") else {}))
+        vault = int(common["vault"])
+        note("restart", time.time() - t_probe)
+        eng.start(lanes=8, **common)
+        nums = log_numbers(port)
+        workout(port, 8)
+        base = min(pass_ms(port, 8), pass_ms(port, 8))
+        sbase = spec_s(port)
     if sbase and sbase > SPEC_SPILL_S:
         # even next to 8 lanes the drafting context does not fit (other programs hold too much of the card)
         say(f"the drafting context reads in {sbase:.1f} s instead of under a second: not enough memory for drafting, it is left off")
@@ -748,6 +889,7 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
         base = min(pass_ms(port, 8), pass_ms(port, 8))
         sbase = None
     used, total = card()
+    used_probe = used                             # (what the card held next to the probe: a lane's real cost, below)
     shared_probe = spilled_mb(eng.pid(port))      # the engine's memory in the PC's memory next to the probe (see below)
     # recurrent state and attention cells of a lane, and about 5% more (output rows, sampling buffers: measured on Bonsai-2)
     per_cell = nums["kv"] / max(1, nums["cells"]) * 1.05
@@ -824,7 +966,10 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
                 continue
             if lanes > 8:
                 spilled_at = min(spilled_at or lanes, lanes)
-                lanes = max(8, lanes - int(need / max(1.0, per_lane)) - 1)
+                # (by what the lanes above the probe's 8 really took of the card, when that is more than their states:
+                # Qwen4-35B-A3B's lanes took 62 MB each where 27 were counted, 12 Dec)
+                real = (used - used_probe - (common["ctx_extra"] - probe_ctx) * per_cell) / max(1, lanes - 8)
+                lanes = max(8, lanes - int(need / max(1.0, per_lane, real)) - 1)
                 say(f"only {total - used} MB of the card is free: {lanes} lanes")
                 continue
         # a workout that crawls is a card that spilled to the PC's memory: fewer lanes. (With the drafting route reading 64
@@ -887,6 +1032,9 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
            "others": others,                    # other programs that held 500 MB or more of the card
            "spilled_at": spilled_at if spilled_at and spilled_at > lanes else None}   # the lanes it spilled with, if it did
     out["vision"] = bool(st.get("vision"))
+    out["vault"] = int(common.get("vault") or vault)          # the parked states and the drafting context it runs with
+    if common.get("spec_ctx"):
+        out["spec_ctx"] = int(common["spec_ctx"])
     # (as for a mixture of experts: a fit whose speed checks were cut short is not kept as the baseline)
     if not lanes_fixed and max(ms, ma) < 10000:
         fits[key] = out
