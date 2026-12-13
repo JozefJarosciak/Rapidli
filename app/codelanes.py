@@ -610,7 +610,11 @@ def write_functions(fan, question, history, ev, lang="python", page=False):
            for j, d, g in zip(jobs, done, go)]
     # (and a deadline: whatever is still being written then stops, and the copies finished by then are used)
     # (from the start of the writing: counted from the start of the answer, a list that took 14 s left the lanes 11)
-    budget = threading.Timer(max(5.0, float(os.environ.get("CODE_LANES_BUDGET", "35" if play else "25")) - (time.time() - t_write)), cancel.set)
+    # (without parked states every copy that goes on reads the prompt and its text again, and with fewer lanes than copies
+    # they wait for each other: Qwen4-35B-A3B on a card it nearly fills - 22 lanes, 8 parked states - had 1 of 32
+    # functions finished at 25 s and gave a page of stubs, 12 Dec. Such a card gets the time the copies need.)
+    slow = (1.0 if held else 1.5) * max(1.0, min(2.0, len(jobs) / max(1, lanes)))
+    budget = threading.Timer(max(5.0, float(os.environ.get("CODE_LANES_BUDGET", "35" if play else "25")) * slow - (time.time() - t_write)), cancel.set)
     budget.daemon = True
     budget.start()
     for th in ths:

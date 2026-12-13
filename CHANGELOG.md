@@ -28,6 +28,9 @@ Qwen4's tokenizer).
   the parts of an answer do), lanes are taken back until the margin is free, and 0.8 GB more is left where the lanes
   cost much more than was counted (the engine takes that as it is used). Qwen4 Q3_K_XL on 24 GB: 22 lanes, 32k of
   conversation context, 1,103 tok/s together, 1.1 GB of the card free after long articles (0.12 GB before).
+- **Code on many lanes with few lanes and few parked states** (Qwen4 on 24 GB: 22 lanes, 8 parked): the copies get
+  the time they need (up to 3 times the 25 s) instead of being stopped unfinished. A page of 32 canvas effects had 1
+  function of 32 written and 31 stand-ins; now 32 of 32 run, in 55 s.
 - **A click on the logo hides the name** (and the tab's title), another click shows it: for a demo or a screenshot.
 - A vision projector kept one folder above a quantization's own folder is found (`UD-Q3_K_XL/…gguf` with
   `mmproj-F16.gguf` beside the folder).
