@@ -12,6 +12,9 @@ from pagelanes import _write
 # a request for several separate functions: a number of them, or a list of names
 ASK = re.compile(r"(?i)\b(\d{1,2}|several|many|a set of|a collection of|a bunch of|ten|twelve|fifteen|twenty)\b[^.?!\n]{0,60}?"
                  r"\b(functions|utilit(?:y|ies) functions|helpers|helper functions|utilities|solutions|snippets|algorithms|methods)\b")
+ONE = re.compile(r"(?i)\b(?:write|create|build|make|implement|code|generate|develop)\s+(?:me\s+)?(?:a|an|one|the)\s+(?:\S+\s+){0,6}?"
+                 r"(?:game|app|application|clone|editor|player|simulator|tool|website|site|calculator|dashboard)\b"
+                 r"(?!\s+(?:page|gallery|collection|functions|arcade|library|module))")
 LANGS = {"python": "python", "py": "python", "javascript": "javascript", "js": "javascript", "typescript": "javascript", "node": "javascript"}
 
 LIST_NOTE = ("\n\n(First list the functions: they are written by several writers at once, each one function. Write exactly "
@@ -268,6 +271,12 @@ def wanted(question):
     # (asked about, not asked for: "What are the 4 functions of a programming language compiler?" is a text answer)
     if re.match(r"\s*(what|which|why|how|explain|describe|tell me|list|name|compare|summari[sz]e|discuss)\b", q) and \
             not re.search(r"\b(write|implement|code (?:for|of)|create|build|make|generate|give me (?:the )?code)\b", q):
+        return None
+    # (one program, whose functions are parts of it: "create a playable html/css/js game of tetris... implement at least
+    # 10 different animated rotation effects (as separate functions) and randomly select them during the game" got a
+    # gallery of ten rotation cards and no Tetris, 12 Dec. It is one page for one lane.)
+    one = ONE.search(q)
+    if one and one.start() < ASK.search(q).start():
         return None
     for w, lang in LANGS.items():
         if re.search(r"\b" + w + r"\b", q):
