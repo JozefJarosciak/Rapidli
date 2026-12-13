@@ -21,8 +21,14 @@ Qwen4's tokenizer).
   with the experts in the PC's memory); a vision projector the card has no room for runs on the processor without
   being asked to; the probe keeps 8 parked conversations when the card does not hold 80 with their recurrent state
   (18.6 MB each on a 35B), tries again with 8 before it gives up drafting, and a kept fit starts with the same; lanes
-  are taken back by what they really cost. Qwen4 Q3_K_XL on 24 GB: 39 lanes, 32k of conversation context, 1,656 tok/s
-  together, loaded from its kept fit in 23 s.
+  are taken back by what they really cost.
+- **Answers that stood still on Qwen4**: a fit made later gave it 62 lanes at 8k where its lanes take two to three
+  times what their states do, the card was left with 0.2 GB free, answers stopped and the watchdog's new fit made the
+  same count. The card is now checked after a first pass in which every lane starts with a paragraph of its own (as
+  the parts of an answer do), lanes are taken back until the margin is free, and 0.8 GB more is left where the lanes
+  cost much more than was counted (the engine takes that as it is used). Qwen4 Q3_K_XL on 24 GB: 22 lanes, 32k of
+  conversation context, 1,103 tok/s together, 1.1 GB of the card free after long articles (0.12 GB before).
+- **A click on the logo hides the name** (and the tab's title), another click shows it: for a demo or a screenshot.
 - A vision projector kept one folder above a quantization's own folder is found (`UD-Q3_K_XL/…gguf` with
   `mmproj-F16.gguf` beside the folder).
 

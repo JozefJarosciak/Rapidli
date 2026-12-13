@@ -40,6 +40,8 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .mark.busy .src { animation: srcglow 1.1s steps(3) infinite alternate; }
 @keyframes lanes { from { stroke-dashoffset: 22; } to { stroke-dashoffset: 0; } }
 @keyframes srcglow { to { fill: var(--accent-2); } }
+.brand .mark { cursor: pointer; }
+.brand.noname > span { display: none; }
 .brand b { display: block; font: 750 23px/1 var(--display); letter-spacing: -.025em; color: var(--ink); }
 .brand small { display: block; font: 500 9px/1 var(--mono); letter-spacing: .2em; text-transform: uppercase; color: var(--muted); margin-top: 6px; }
 .nav { padding: 4px 10px; }
@@ -893,6 +895,19 @@ input[type=range] { accent-color: var(--accent); width: 180px; }
       </svg>
       <span><b>Rapidli</b><small>rapid local inference</small></span>
     </div>
+    <script>
+      // a click on the mark hides the name (and the tab's title and the tooltip), another click shows it again: for a
+      // demo or a screenshot that should not name the app. Kept between visits.
+      (() => {
+        const brand = document.querySelector(".brand"), tip = brand.title, name = document.title;
+        const set = on => { brand.classList.toggle("noname", on); brand.title = on ? "" : tip; document.title = on ? "Chat" : name; };
+        set(localStorage.getItem("noname") === "1");
+        document.getElementById("mark").addEventListener("click", () => {
+          const on = !brand.classList.contains("noname");
+          localStorage.setItem("noname", on ? "1" : "0"); set(on);
+        });
+      })();
+    </script>
     <div class="nav">
       <button id="newchat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>New chat</button>
       <button id="enginebtn2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>The engine right now<span class="navstate" id="enginestate" hidden>On</span></button>

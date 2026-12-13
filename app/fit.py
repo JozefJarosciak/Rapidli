@@ -23,6 +23,7 @@ SPEC_SPILL_S = 3.0         # the drafting context reads ~800 tokens in 0.3 to 0.
 # pages the engine's memory in and out of the PC's memory, and a pass can take minutes (18 Nov: 0 passes in 9 min).
 # Checked right after a start, before the workout puts load on the card.
 FREE_SHARE = 0.5
+IN_USE_MB = 800            # left free besides the margin for a model whose lanes take much more than was counted (see fit)
 WORKOUT_SPILL_S = 20       # seconds: a first pass with all lanes slower than this has spilled (it takes ~1 s when it fits)
 # threads of a projector on the processor: 16 read a 1600 x 711 picture in 15.4 s, 24 in 14, 32 in 13.6, 8 in 20
 # (i9-14900KF; an answer written meanwhile took 2.09 s against 2.00, 27 Nov)
@@ -203,7 +204,10 @@ def workout(port, lanes, limit=300, items=110):
     t0 = time.time()
     try:
         text = " ".join(f"Item {i}: a short line about weather, rivers and bridges in a small town." for i in range(items))
-        r = urllib.request.Request(f"http://127.0.0.1:{port}/fork", data=json.dumps({"prompt": text, "branches": [f" {i}." for i in range(lanes)],
+        # (every lane starts with a paragraph of its own, as the lanes of an answer do with their parts: lanes that start
+        # with two tokens left 0.2 GB of buffers to the first real answer on Qwen4-35B-A3B's 60 lanes, 12 Dec)
+        part = "; ".join("a short line about weather, rivers and bridges in a small town" for _ in range(max(3, min(12, 768 // max(1, lanes)))))
+        r = urllib.request.Request(f"http://127.0.0.1:{port}/fork", data=json.dumps({"prompt": text, "branches": [f" {i}. Part {i}: {part}." for i in range(lanes)],
                                    "n_predict": 6, "temperature": 0}).encode(), headers={"content-type": "application/json"})
         with urllib.request.urlopen(r, timeout=limit) as resp:
             for _ in resp:
@@ -959,7 +963,10 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
         if short > 0 and attempt < 4:
             need = short + margin * (1 - FREE_SHARE)          # back to the whole margin
             smaller = [c for c in contexts if c < common["ctx_extra"]]
-            if auto and smaller:
+            # (not when the lanes took much more than was counted: less context then frees little and leaves every lane
+            # that does not fit - Qwen4-35B-A3B got 62 lanes at 8k and a card with 0.2 GB free, where 39 fit, 12 Dec)
+            under = lanes > 8 and (used - used_probe - (common["ctx_extra"] - probe_ctx) * per_cell) / (lanes - 8) > per_lane * LANE_EXTRA * 1.3
+            if auto and smaller and not under:
                 fits_now = [c for c in smaller if (common["ctx_extra"] - c) * per_cell >= need]
                 common["ctx_extra"] = max(fits_now) if fits_now else min(smaller)
                 say(f"only {total - used} MB of the card is free: {common['ctx_extra'] // 1024}k of conversation context")
@@ -980,6 +987,20 @@ def fit(path, mtp=False, ctx_extra=8192, margin=1200, vault=8, port=11832, say=p
             spilled_at = min(spilled_at or lanes, lanes)
             lanes = max(8, int(lanes * 0.8))
             say(f"the first pass took {'over a minute' if w is None else f'{w:.0f} s'}: memory spilled to the PC, {lanes} lanes")
+            continue
+        # the card as it is in use: the workout makes the engine allocate what the check above could not see (Qwen4-35B-A3B:
+        # 0.5 GB free after the start, 0.25 after the workout, and answers stood still until the watchdog fitted the lanes
+        # again, 12 Dec). The margin is left free, by what a lane really took of the card.
+        # Where the lanes took much more than was counted, the engine goes on taking more as it is used (Qwen4-35B-A3B:
+        # 0.45 GB with the layouts read and 0.35 GB in its first articles, which left 0.12 GB of the card free): IN_USE_MB
+        # more is left for that.
+        used, total = card()
+        real = (used - used_probe - (common["ctx_extra"] - probe_ctx) * per_cell) / max(1, lanes - 8)
+        want = margin + (IN_USE_MB if real > per_lane * LANE_EXTRA * 1.3 else 0)
+        if total - used < want - margin * 0.1 and lanes > 8 and attempt < 4:
+            spilled_at = min(spilled_at or lanes, lanes)
+            lanes = max(8, lanes - int((want - (total - used)) / max(1.0, per_lane, real)) - 1)
+            say(f"only {total - used} MB of the card is free after a first pass: {lanes} lanes")
             continue
         ms = pass_ms_warm(port, 8, good=base * 1.6 + 4)
         ma = all_ms(port, lanes, base=base)
