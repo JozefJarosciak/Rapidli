@@ -31,6 +31,13 @@ Qwen4's tokenizer).
 - **Code on many lanes with few lanes and few parked states** (Qwen4 on 24 GB: 22 lanes, 8 parked): the copies get
   the time they need (up to 3 times the 25 s) instead of being stopped unfinished. A page of 32 canvas effects had 1
   function of 32 written and 31 stand-ins; now 32 of 32 run, in 55 s.
+- **A gallery's functions are listed with the arguments the gallery calls them with**: a request that named none got
+  `drawX(ctx, t)`, the functions took the width for the time and 17 of 28 cards stood still.
+- **Lanes the engine stopped because its conversation context was full go on** (a second page asked for right after a
+  first, whose note was still being written: 20 to 29 of 32 functions were stand-ins): they are continued like lanes
+  that reached their window's end, a copy the engine could not read is tried again, and only as many copies read
+  their prompt again at once as the context holds. Two pages in a row: 32 of 32 functions written both times, 29
+  and 31 passing the check, 54 and 64 s. A copy that is not used is named in the log with the reason.
 - **A click on the logo hides the name** (and the tab's title), another click shows it: for a demo or a screenshot.
 - A vision projector kept one folder above a quantization's own folder is found (`UD-Q3_K_XL/…gguf` with
   `mmproj-F16.gguf` beside the folder).

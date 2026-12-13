@@ -4,7 +4,7 @@ several lanes side by side (candidates at temperatures from 0 up), each candidat
 up (codecheck), the best one of each function is kept, and the module is put together. The functions share no state,
 so writing them apart does not break them (a game's functions did: they disagreed about the state they share).
 write_functions(fan, question, history, ev) -> an answer's result dict, or None (then the ordinary way)."""
-import ast, json, os, re, threading, time
+import ast, json, os, re, threading, time, urllib.request
 
 import codecheck
 from pagelanes import _write
@@ -488,6 +488,13 @@ def write_functions(fan, question, history, ev, lang="python", page=False):
     shell = {}
     gallery = page and VISUAL.search(question) is not None and os.environ.get("CODE_GALLERY", "1") == "1"
     play = gallery and PLAY.search(question) is not None    # (games: each plays itself until a player clicks it)
+    if gallery:
+        # (the gallery calls every function as name(ctx, width, height, time): the list says so whatever the model listed.
+        # A request that named no arguments got a list of drawX(ctx, t); its functions took the width for the time and
+        # 17 of 28 cards stood still, 12 Dec)
+        args = "ctx, width, height, time" + (", input" if play else "")
+        funcs = [(n, f"{n}({args})", d) for n, _, d in funcs]
+        listing = "\n".join(f"{i + 1}. {sig} - {d}" for i, (_, sig, d) in enumerate(funcs))
     if page:
         lang = "javascript"
         listing_txt = "\n".join(f"- {sig} - {desc}" for _, sig, desc in funcs)
@@ -515,6 +522,9 @@ def write_functions(fan, question, history, ev, lang="python", page=False):
                  # arms 120 px long on a small canvas)
                  + (" It visibly moves from the first second: a simulation starts out of balance or already in motion, never at "
                  "rest; every size and position comes from width and height (the canvas may be small)." if SIMULATION.search(question) else "")
+                 # (an engine with few parked states: a copy that does not end in its lane's window reads the prompt and its
+                 # text again to go on, so a function that fits the window is written in a third of the time)
+                 + (" Keep it compact: 20 lines at most, a short comment line at most." if int(getattr(fan, "vault", 8) or 8) < len(funcs) + 6 else "")
                  if visual and not play else "")
               # (a game: the same, with the player's input - null while it plays itself in its card, like an arcade's
               # attract mode, until the player clicks it)
@@ -549,10 +559,26 @@ def write_functions(fan, question, history, ev, lang="python", page=False):
                                   **({"seed": 501 + 29 * k + i} if temps[k % len(temps)] else {})}
                                  for i, (name, sig, desc, k) in enumerate(jobs)]})
     done = fin["done"] if fin else []
+    # (a lane the engine stopped - its conversation context was full: another chat's note being written, a long
+    # conversation read ahead - ends "[engine error]" in the middle of a line. It goes on like one that reached its
+    # window's end: 20 to 25 of 32 functions were stand-ins when a second page was asked for right after a first, 12 Dec)
+    for d in done:
+        if d.get("stop") == "error":
+            d["stop"], d["content"] = "limit", re.sub(r" ?\[engine error\]\s*$", "", d.get("content", ""))
     mark("first windows written", lanes=len(jobs), tokens=sum(d.get("tokens_predicted", 0) for d in done), held=held)
     # (what is being done, shown while it is: the answer replaces these lines when it is written)
     ev({"type": "text", "id": "direct", "delta": f"- {len(jobs)} lanes wrote their first drafts in {time.time() - t_write:.1f} s; "
                                                   f"the longer ones go on from where they are…\n"})
+
+    # (copies that go on without a parked state each read the prompt and their text again, into the engine's conversation
+    # context: more of them at once than it holds and the engine stops every lane of the pass - they stopped each other
+    # until the deadline, and 29 of 32 functions were stand-ins. As many at once as the context holds beside a
+    # conversation read ahead.)
+    try:
+        ctx_extra = int(json.loads(urllib.request.urlopen(fan.url + "/stats", timeout=5).read()).get("ctx_extra") or 8192)
+    except Exception:
+        ctx_extra = 8192
+    gate = threading.Semaphore(max(2, min(lanes, ctx_extra // 5000)))
 
     def go_on_held(sess, temp, seed, cap):
         """a lane writes on from its parked state, window after window -> (text, tokens)"""
@@ -580,7 +606,8 @@ def write_functions(fan, question, history, ev, lang="python", page=False):
             if sess is not None and sess >= 0:
                 more, m = go_on_held(sess, temps[k % len(temps)], 701 + 13 * k, 900 - n)
             else:
-                more, m = _write(fan, shared, branch(sig, desc) + text, 900 - n, temps[k % len(temps)], 701 + 13 * k, cancel)
+                with gate:
+                    more, m = _write(fan, shared, branch(sig, desc) + text, 900 - n, temps[k % len(temps)], 701 + 13 * k, cancel)
             text += more; n += m
         elif sess is not None and sess >= 0:
             try:
@@ -593,6 +620,9 @@ def write_functions(fan, question, history, ev, lang="python", page=False):
         sc, probs = _score(lang, name, code, {f[0] for f in funcs})
         if page and re.search(r"^\s*(import\s|export\s)|\brequire\s*\(", code, re.M):
             sc, probs = 100, ["imports a module (a page's script cannot)"]   # (a copy began: import * as THREE from 'three')
+        if sc >= 100:
+            # (why a copy is not used, in the log: a page of stand-ins said nothing about what its lanes had written)
+            print(f"code lanes: {name} #{k} not used ({'; '.join(map(str, probs))[:120]}), {n} tokens, ends {code[-70:]!r}", flush=True)
         with lock:
             tokens[0] += n
             results.setdefault(name, []).append((sc, k, code, probs))

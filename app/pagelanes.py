@@ -193,6 +193,17 @@ def _write(fan, prompt, branch, cap, temp, seed, cancel):
         if d.get("error"):
             print("page part:", str(d.get("error"))[:120], flush=True)
             break
+        if d.get("stop") == "error":
+            # (the engine could not read this prompt: its conversation context was full of the other copies' prompts,
+            # each read again to go on. It ended "[engine error]" and the function was left unfinished without a word:
+            # 25 of 32 functions of a gallery were stand-ins on an engine of 22 lanes and 8 parked states, 12 Dec.
+            # Tried again when the others have let go of theirs.)
+            if waits < 60:
+                waits += 1
+                time.sleep(0.5)
+                continue
+            print("page part: the engine could not read the prompt (conversation context full)", flush=True)
+            break
         out += d.get("content", ""); n += d.get("tokens_predicted", 0); hop += 1
         if d.get("stop") != "limit":
             break
